@@ -295,6 +295,8 @@ export class BuildSyncService {
     prNumber: number | null;
     ignoreCooldown?: boolean;
     force?: boolean;
+    releaseTarget?: string | null;
+    releaseNotes?: string | null;
   }) {
     this.logger.log(
       this.i18n.t('build_sync.eval', {
@@ -424,6 +426,8 @@ export class BuildSyncService {
         commitSha: args.sha,
         prNumber: args.prNumber,
         status: BuildStatus.QUEUED,
+        releaseTarget: args.releaseTarget ?? null,
+        releaseNotes: args.releaseNotes ?? null,
       }),
     );
 
@@ -625,6 +629,8 @@ export class BuildSyncService {
     prNumber?: number;
     ref?: string;
     force?: boolean;
+    releaseTarget?: string | null;
+    releaseNotes?: string | null;
   }) {
     if (this.isIgnoredRepo(args.repo)) {
       return {
@@ -676,7 +682,8 @@ export class BuildSyncService {
       return { ok: true, enqueued: created, ref: match.ref, sha: match.sha };
     }
 
-    if (this.isPrOnlyBuildsModeForRepo(args.repo)) {
+    // Release de master (production/internal) ignora o bloqueio de branch flutter.
+    if (!args.releaseTarget && this.isPrOnlyBuildsModeForRepo(args.repo)) {
       return {
         ok: false,
         message: this.i18n.t('build_sync.manual_branch_blocked_pr_only'),
@@ -710,6 +717,8 @@ export class BuildSyncService {
         sha,
         prNumber: null,
         force: args.force,
+        releaseTarget: args.releaseTarget,
+        releaseNotes: args.releaseNotes,
       });
 
       return { ok: true, enqueued: created, ref, sha };

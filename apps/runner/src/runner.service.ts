@@ -251,11 +251,14 @@ export class RunnerService implements OnModuleInit {
   }
 
   private async autoCreateAndExecutePublication(build: BuildEntity) {
-    if (!this.isAutoPublicationOnPrEnabled()) {
+    const isRelease = !!build.releaseTarget;
+
+    if (!isRelease && !this.isAutoPublicationOnPrEnabled()) {
       return null;
     }
 
-    if (build.trigger !== BuildTrigger.PR) {
+    // Builds de release (master -> production/internal) publicam mesmo nao sendo PR.
+    if (!isRelease && build.trigger !== BuildTrigger.PR) {
       return null;
     }
 
@@ -276,7 +279,11 @@ export class RunnerService implements OnModuleInit {
       body: JSON.stringify({
         buildId: build.id,
         platform: 'android',
-        track: process.env.PUBLICATION_DEFAULT_TRACK ?? 'internal',
+        track:
+          build.releaseTarget ??
+          process.env.PUBLICATION_DEFAULT_TRACK ??
+          'internal',
+        releaseNotes: build.releaseNotes ?? undefined,
         provider: 'google-play',
       }),
     }, 'RunnerService.autoCreateAndExecutePublication() - Create Publication');

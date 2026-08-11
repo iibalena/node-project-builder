@@ -32,6 +32,8 @@ export class SyncController {
       prNumber?: number;
       ref?: string;
       force?: boolean;
+      releaseTarget?: string;
+      releaseNotes?: string;
     },
   ) {
     const buildId = Number(body.buildId);
@@ -81,6 +83,8 @@ export class SyncController {
       prNumber: body.prNumber,
       ref: body.ref,
       force: body.force === true,
+      releaseTarget: body.releaseTarget ?? null,
+      releaseNotes: body.releaseNotes ?? null,
     });
   }
 
