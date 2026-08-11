@@ -90,4 +90,7 @@ export class PublicationEntity extends BaseEntity {
 
   @Column({ type: 'varchar', length: 20 })
   status: PublicationStatus;
+
+  @Column({ name: 'release_notes', type: 'text', nullable: true })
+  releaseNotes: string | null;
 }

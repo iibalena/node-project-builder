@@ -48,4 +48,12 @@ export class BuildEntity extends BaseEntity {
 
   @Column({ name: 'github_check_run_id', type: 'bigint', nullable: true })
   githubCheckRunId: number | null;
+
+  // Quando setado, este build e uma RELEASE de master: apos SUCCESS, publica na
+  // track alvo ('production' ou 'internal') com as release_notes.
+  @Column({ name: 'release_target', type: 'varchar', length: 20, nullable: true })
+  releaseTarget: string | null;
+
+  @Column({ name: 'release_notes', type: 'text', nullable: true })
+  releaseNotes: string | null;
 }
