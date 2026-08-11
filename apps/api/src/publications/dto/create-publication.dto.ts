@@ -22,4 +22,8 @@ export class CreatePublicationDto {
   @IsOptional()
   @IsEnum(PublicationProvider)
   provider?: PublicationProvider;
+
+  @IsOptional()
+  @IsString()
+  releaseNotes?: string;
 }

@@ -371,6 +371,7 @@ export class PublicationsService {
         certificateFingerprint: null,
         expiresAt: null,
         status: PublicationStatus.PENDING,
+        releaseNotes: dto.releaseNotes ?? null,
       }),
     );
 
@@ -591,6 +592,7 @@ export class PublicationsService {
             artifactPath: build.artifactPath!,
             track: publication.track ?? 'internal',
             versionCode: publication.versionCode,
+            releaseNotes: publication.releaseNotes ?? undefined,
           },
           { dryRun: dto.dryRun },
         );
@@ -600,6 +602,30 @@ export class PublicationsService {
           result.uploadedVersionCode ?? publication.versionCode;
         publication.status = PublicationStatus.SUCCESS;
         publication.downloadUrl = null;
+
+        // Diretriz: ao publicar em producao, manter o Teste interno alinhado.
+        if (
+          !dto.dryRun &&
+          (publication.track ?? '') === 'production' &&
+          result.uploadedVersionCode
+        ) {
+          try {
+            await this.googlePlayPublisher.assignVersionToTrack({
+              serviceAccountJsonPath,
+              packageName,
+              track: 'internal',
+              versionCode: result.uploadedVersionCode,
+              releaseNotes: publication.releaseNotes ?? undefined,
+            });
+            this.logger.log(
+              `Internal track aligned to production versionCode=${result.uploadedVersionCode} repo=${repo.owner}/${repo.name}`,
+            );
+          } catch (alignErr: any) {
+            this.logger.warn(
+              `Failed to align internal track: ${alignErr?.message ?? alignErr}`,
+            );
+          }
+        }
         publication.certificateFingerprint = null;
         publication.expiresAt = null;
         await this.publicationRepository.save(publication);

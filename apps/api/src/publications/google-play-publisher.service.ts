@@ -10,6 +10,7 @@ export type GooglePlayPublishArgs = {
   artifactPath: string;
   track: string;
   versionCode?: number | null;
+  releaseNotes?: string | null;
 };
 
 export type GooglePlayInternalSharingArgs = {
@@ -95,21 +96,120 @@ export class GooglePlayPublisherService {
             name: `build-${uploadedVersionCode}`,
             status: 'completed',
             versionCodes: [String(uploadedVersionCode)],
+            ...(args.releaseNotes
+              ? { releaseNotes: [{ language: 'pt-BR', text: args.releaseNotes }] }
+              : {}),
           },
         ],
       },
     });
 
-    await publisher.edits.commit({
-      packageName: args.packageName,
-      editId,
-    });
+    await this.commitEdit(publisher, args.packageName, editId);
 
     return {
       externalReleaseId: `google-play:${editId}:${args.track}`,
       uploadedVersionCode,
       dryRun: false,
     };
+  }
+
+  // Commita o edit. Se o app tem "managed publishing"/revisao obrigatoria
+  // (ex.: venda_assistida), o commit normal falha pedindo
+  // changesNotSentForReview=true; nesse caso refaz o commit com a flag (a
+  // release fica criada e o envio para revisao e feito pela Play Console).
+  // Apps sem essa exigencia (ex.: ultra_os) seguem no fluxo normal.
+  private async commitEdit(
+    publisher: any,
+    packageName: string,
+    editId: string,
+  ) {
+    try {
+      await publisher.edits.commit({ packageName, editId });
+    } catch (e: any) {
+      const msg = String(e?.errors?.[0]?.message ?? e?.message ?? '');
+      if (/changesNotSentForReview/i.test(msg)) {
+        await publisher.edits.commit({
+          packageName,
+          editId,
+          changesNotSentForReview: true,
+        });
+      } else {
+        throw e;
+      }
+    }
+  }
+
+  // Atribui um versionCode JA existente no app a uma track (sem re-upload).
+  // Usado para alinhar o Teste interno com a producao.
+  async assignVersionToTrack(args: {
+    serviceAccountJsonPath: string;
+    packageName: string;
+    track: string;
+    versionCode: number;
+    releaseNotes?: string | null;
+  }) {
+    const publisher = this.buildPublisher(args.serviceAccountJsonPath);
+    const editInsert = await publisher.edits.insert({
+      packageName: args.packageName,
+    });
+    const editId = editInsert.data.id;
+    if (!editId) {
+      throw new Error(this.i18n.t('publication.google_play_edit_create_failed'));
+    }
+    await publisher.edits.tracks.update({
+      packageName: args.packageName,
+      editId,
+      track: args.track,
+      requestBody: {
+        releases: [
+          {
+            name: `build-${args.versionCode}`,
+            status: 'completed',
+            versionCodes: [String(args.versionCode)],
+            ...(args.releaseNotes
+              ? { releaseNotes: [{ language: 'pt-BR', text: args.releaseNotes }] }
+              : {}),
+          },
+        ],
+      },
+    });
+    await this.commitEdit(publisher, args.packageName, editId);
+    return { ok: true, versionCode: args.versionCode, track: args.track };
+  }
+
+  // Maior versionCode ja usado em qualquer track (pra auto-bump seguro).
+  async getHighestVersionCode(
+    serviceAccountJsonPath: string,
+    packageName: string,
+  ): Promise<number> {
+    const publisher = this.buildPublisher(serviceAccountJsonPath);
+    const ed = await publisher.edits.insert({ packageName });
+    const editId = ed.data.id;
+    if (!editId) return 0;
+    let max = 0;
+    for (const track of ['production', 'internal', 'alpha', 'beta']) {
+      try {
+        const t = await publisher.edits.tracks.get({
+          packageName,
+          editId,
+          track,
+        });
+        for (const r of t.data.releases ?? []) {
+          for (const vc of r.versionCodes ?? []) {
+            const n = Number(vc);
+            if (Number.isFinite(n) && n > max) max = n;
+          }
+        }
+      } catch {
+        // track pode nao existir
+      }
+    }
+    try {
+      await publisher.edits.delete({ packageName, editId });
+    } catch {
+      // ignore
+    }
+    return max;
   }
 
   async uploadInternalSharingArtifact(
