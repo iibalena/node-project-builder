@@ -217,12 +217,13 @@ export class ReleasesService {
     }
 
     // 4) bump + commit no branch default
+    let bumpSha: string | null = null;
     if (newVersion !== `${curName}+${curCode}`) {
       const newContent = pubspec.content.replace(
         /^version:\s*[^\s+]+\+\d+\s*$/m,
         `version: ${newVersion}`,
       );
-      const newSha = await this.ghPutFile(
+      bumpSha = await this.ghPutFile(
         repoFull,
         'pubspec.yaml',
         newContent,
@@ -234,7 +235,7 @@ export class ReleasesService {
         `Release ${repoFull}: ${curName}+${curCode} -> ${newVersion} (target=${dto.target})`,
       );
       // Garante que o runner vera o commit do bump (evita buildar o commit antigo).
-      if (newSha) await this.waitForHead(repoFull, branch, newSha);
+      if (bumpSha) await this.waitForHead(repoFull, branch, bumpSha);
     }
 
     // 5) dispara o build de release no runner (build master -> publica na track)
@@ -247,6 +248,9 @@ export class ReleasesService {
         force: true,
         releaseTarget: dto.target,
         releaseNotes,
+        // SHA exato do commit do bump: a runner builda ele diretamente em vez de
+        // reresolver o head pela REST (que pode atrasar e apontar pro commit antigo).
+        expectedSha: bumpSha ?? undefined,
       }),
     });
     const data: any = await res.json().catch(() => ({}));

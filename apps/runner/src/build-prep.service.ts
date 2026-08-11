@@ -98,6 +98,42 @@ export class BuildPreparationService {
     }
   }
 
+  // Espera um commit (SHA) estar presente no repo local, refazendo o fetch por
+  // ate ~18s. Vence o atraso de propagacao do GitHub entre a REST (onde a API
+  // leu o SHA do bump) e o protocolo git (onde a runner faz fetch).
+  private async ensureCommitPresent(
+    repoDir: string,
+    sha: string,
+    buildId: number,
+  ) {
+    const maxAttempts = 12;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const check = await this.runGit(repoDir, `cat-file -e ${sha}`);
+      if (check.success) return true;
+      this.logger.warn(
+        `build:${buildId} commit ${sha} ainda nao presente no git local (tentativa ${attempt}/${maxAttempts}); refetch`,
+      );
+      const remoteUrlRes = await this.runGit(repoDir, 'remote get-url origin');
+      const remoteUrl = String(remoteUrlRes.stdout ?? '').trim();
+      const { authArgs, redactedAuthArgs } = this.isHttpsGithubUrl(remoteUrl)
+        ? this.getGitGithubAuthArgs()
+        : { authArgs: '', redactedAuthArgs: '' };
+      await this.runGit(
+        repoDir,
+        `${authArgs} fetch origin --prune`.trim(),
+        `${redactedAuthArgs} fetch origin --prune`.trim(),
+      );
+      await this.wait(1500);
+    }
+    const finalCheck = await this.runGit(repoDir, `cat-file -e ${sha}`);
+    if (!finalCheck.success) {
+      this.logger.warn(
+        `build:${buildId} commit ${sha} nao apareceu apos ${maxAttempts} tentativas; seguindo (o worktree add pode falhar)`,
+      );
+    }
+    return finalCheck.success;
+  }
+
   private isFileLockError(err: unknown) {
     const code = String((err as any)?.code ?? '');
     const message = String((err as any)?.message ?? err ?? '').toUpperCase();
@@ -236,6 +272,14 @@ export class BuildPreparationService {
       const fetchArgs = `${authArgs} fetch origin --prune`.trim();
       const redactedFetchArgs = `${redactedAuthArgs} fetch origin --prune`.trim();
       fetchRes = await this.runGit(repoDir, fetchArgs, redactedFetchArgs);
+    }
+
+    // Race de propagacao: se o ref e um SHA completo, garante que ele ja chegou
+    // ao git local antes de criar a worktree. A REST do GitHub (de onde a API leu
+    // o SHA) e o protocolo git (o fetch daqui) propagam de forma independente, e o
+    // git pode ainda nao ter o commit recem-criado do bump.
+    if (/^[0-9a-f]{40}$/i.test(String(ref).trim())) {
+      await this.ensureCommitPresent(repoDir, String(ref).trim(), buildId);
     }
 
     await fs.promises.rm(worktreeDir, { recursive: true, force: true });

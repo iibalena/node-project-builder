@@ -34,6 +34,7 @@ export class SyncController {
       force?: boolean;
       releaseTarget?: string;
       releaseNotes?: string;
+      expectedSha?: string;
     },
   ) {
     const buildId = Number(body.buildId);
@@ -85,6 +86,7 @@ export class SyncController {
       force: body.force === true,
       releaseTarget: body.releaseTarget ?? null,
       releaseNotes: body.releaseNotes ?? null,
+      expectedSha: body.expectedSha ?? null,
     });
   }
 

@@ -631,6 +631,7 @@ export class BuildSyncService {
     force?: boolean;
     releaseTarget?: string | null;
     releaseNotes?: string | null;
+    expectedSha?: string | null;
   }) {
     if (this.isIgnoredRepo(args.repo)) {
       return {
@@ -701,11 +702,22 @@ export class BuildSyncService {
       );
     }
     try {
-      const sha = await this.github.getBranchSha(
-        args.repo.owner,
-        args.repo.name,
-        ref,
-      );
+      // Em release com bump, a API ja conhece o SHA exato do commit (retorno do
+      // PUT) e o passa em expectedSha. Usar direto evita o race de propagacao:
+      // o getBranchSha le a REST do GitHub, que pode atrasar e devolver o SHA
+      // antigo (foi o que enfileirou o commit errado uma vez).
+      const sha = args.expectedSha
+        ? args.expectedSha
+        : await this.github.getBranchSha(
+            args.repo.owner,
+            args.repo.name,
+            ref,
+          );
+      if (args.expectedSha) {
+        this.logger.log(
+          `[sync] usando expectedSha=${args.expectedSha} (release; ignora getBranchSha p/ evitar race)`,
+        );
+      }
       if (!sha) {
         return { ok: false, message: this.i18n.t('build_sync.sha_not_found') };
       }
