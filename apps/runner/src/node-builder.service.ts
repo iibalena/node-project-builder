@@ -155,14 +155,36 @@ export class NodeBuilderService {
 
     await fs.promises.mkdir(targetDir, { recursive: true });
 
+    let copied = 0;
+    let skipped = 0;
     for (const file of exampleFiles) {
       const sourcePath = path.join(repoDir, file.name);
-      const destinationPath = path.join(targetDir, file.name);
-      await fs.promises.copyFile(sourcePath, destinationPath);
+      // Remove o sufixo .example para gerar o arquivo real (ex.: .env.example -> .env).
+      const destName = file.name.replace(/\.example$/i, '');
+      const destinationPath = path.join(targetDir, destName);
+      try {
+        // COPYFILE_EXCL: nao sobrescreve se o arquivo real ja existir no destino.
+        await fs.promises.copyFile(
+          sourcePath,
+          destinationPath,
+          fs.constants.COPYFILE_EXCL,
+        );
+        copied++;
+      } catch (err: any) {
+        if (err?.code === 'EEXIST') {
+          skipped++;
+          await logger.log(
+            `Mantido ${destName} ja existente em ${targetDir} (nao sobrescrito)`,
+          );
+        } else {
+          throw err;
+        }
+      }
     }
 
     await logger.log(
-      `Copied ${exampleFiles.length} *.example file(s) to ${targetDir}`,
+      `Copiados ${copied} arquivo(s) *.example sem sufixo para ${targetDir}` +
+        (skipped ? `; ${skipped} mantido(s) por ja existir(em)` : ''),
     );
   }
 
@@ -361,9 +383,11 @@ export class NodeBuilderService {
       await fs.promises.copyFile(stagingPath, finalPath);
       await logger.log(this.i18n.t('builder.artifact_copied', { finalPath }));
 
-      if (isMasterBuild && masterExecutablesDir) {
-        await this.copyRootExampleFilesToDir(repoDir, finalDir, logger);
-      }
+      // Copia arquivos *.example (ex.: .env.example) junto do artefato em TODOS
+      // os builds (PR e master). Em PR o .example pode ter mudado e e necessario
+      // para testar o executavel; finalDir ja aponta para o destino correto de
+      // cada caso (PR: EXECUTABLES_DIR/repo/ref, master: MASTER_EXECUTABLES_DIR/repo).
+      await this.copyRootExampleFilesToDir(repoDir, finalDir, logger);
 
       await this.removeDirIfExists(stagingDir);
       await logger.log(this.i18n.t('builder.staging_cleaned', { stagingDir }));
