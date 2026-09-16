@@ -178,6 +178,19 @@ export class WebhooksService {
     return `${owner}/${name}`.trim().toLowerCase();
   }
 
+  // GitHub trata owner/name como case-insensitive, entao a busca do repo
+  // cadastrado tambem precisa ser — senao "Integrador" (payload) nao casa com
+  // "integrador" (DB) e o webhook cai em falso negativo (repo "nao rastreado").
+  // Usamos LOWER()=LOWER() (nao ILike) para casar case sem tratar `_`/`%` do
+  // nome (ex.: ultra_cardapio_app) como curinga.
+  private findActiveRepoByOwnerName(owner: string, name: string) {
+    return this.repoRepository
+      .createQueryBuilder('repo')
+      .where('LOWER(repo.owner) = LOWER(:owner)', { owner })
+      .andWhere('LOWER(repo.name) = LOWER(:name)', { name })
+      .andWhere('repo.isActive = :active', { active: true });
+  }
+
   private getIgnoredRepoKeys() {
     const raw = String(process.env.REPO_IGNORE_LIST ?? '').trim();
     if (!raw) {
@@ -215,10 +228,9 @@ export class WebhooksService {
       return false;
     }
 
-    const repo = await this.repoRepository.findOne({
-      where: { owner, name, isActive: true },
-      select: { id: true },
-    });
+    const repo = await this.findActiveRepoByOwnerName(owner, name)
+      .select(['repo.id'])
+      .getOne();
 
     return Boolean(repo?.id);
   }
@@ -355,9 +367,10 @@ export class WebhooksService {
       return { ok: true, ignored: true };
     }
 
-    const repo = await this.repoRepository.findOne({
-      where: { owner: repoOwner, name: repoName, isActive: true },
-    });
+    const repo = await this.findActiveRepoByOwnerName(
+      repoOwner,
+      repoName,
+    ).getOne();
 
     if (!repo) {
       this.logger.debug(

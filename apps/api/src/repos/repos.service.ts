@@ -29,6 +29,23 @@ export class ReposService {
   }
 
   async create(data: CreateRepoDto): Promise<RepoEntity> {
+    // GitHub trata owner/name como case-insensitive; o indice unico do Postgres
+    // e case-sensitive, entao "Integrador" passaria como novo mesmo existindo
+    // "integrador". Barramos aqui para nao criar duplicado apontando pro mesmo repo.
+    const existing = await this.repoRepository
+      .createQueryBuilder('repo')
+      .where('LOWER(repo.owner) = LOWER(:owner)', { owner: data.owner })
+      .andWhere('LOWER(repo.name) = LOWER(:name)', { name: data.name })
+      .getOne();
+    if (existing) {
+      throw new ConflictException(
+        this.i18n.t('repos.already_exists', {
+          owner: data.owner,
+          name: data.name,
+        }),
+      );
+    }
+
     const cloneUrl =
       data.cloneUrl?.trim() ||
       `https://github.com/${data.owner}/${data.name}.git`;

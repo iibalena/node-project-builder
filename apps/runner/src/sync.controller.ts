@@ -53,9 +53,14 @@ export class SyncController {
     } else if (repoRaw) {
       if (repoRaw.includes('/')) {
         const [owner, name] = repoRaw.split('/', 2);
-        repo = await this.repoRepository.findOne({
-          where: { owner, name, isActive: true },
-        });
+        // owner/name case-insensitive (GitHub trata assim) para nao dar falso
+        // negativo quando o case difere do cadastrado (ex.: Integrador vs integrador).
+        repo = await this.repoRepository
+          .createQueryBuilder('repo')
+          .where('LOWER(repo.owner) = LOWER(:owner)', { owner })
+          .andWhere('LOWER(repo.name) = LOWER(:name)', { name })
+          .andWhere('repo.isActive = :active', { active: true })
+          .getOne();
       } else {
         const matches = await this.repoRepository.find({
           where: { name: ILike(repoRaw), isActive: true },
