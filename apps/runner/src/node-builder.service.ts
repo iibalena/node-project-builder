@@ -110,29 +110,6 @@ export class NodeBuilderService {
     return value.replace(/[\\/:*?"<>|]/g, '-').trim();
   }
 
-  private escapeRegExp(value: string) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
-  private getVersionedExecutableName(
-    exePath: string,
-    version?: string,
-  ): string {
-    const currentName = path.basename(exePath);
-    const ext = path.extname(currentName);
-    const baseName = path.basename(currentName, ext);
-    const cleanVersion = this.sanitizeSegment((version ?? '').trim());
-
-    if (!cleanVersion) return currentName;
-
-    const suffixRegex = new RegExp(`-${this.escapeRegExp(cleanVersion)}$`, 'i');
-    if (suffixRegex.test(baseName)) {
-      return `${baseName}${ext}`;
-    }
-
-    return `${baseName}-${cleanVersion}${ext}`;
-  }
-
   private async removeDirIfExists(dir: string) {
     await fs.promises.rm(dir, { recursive: true, force: true });
   }
@@ -344,9 +321,9 @@ export class NodeBuilderService {
 
       await logger.log(this.i18n.t('builder.exe_selected', { exePath }));
 
-      const artifactFileName = this.getVersionedExecutableName(
-        exePath,
-        pkg.version,
+      const artifactFileName = path.basename(exePath);
+      const versionSegment = this.sanitizeSegment(
+        String(pkg.version ?? '').trim(),
       );
 
       const repoName = this.sanitizeSegment(repoInfo?.name ?? 'unknown');
@@ -375,9 +352,14 @@ export class NodeBuilderService {
         );
       }
 
+      // Padrao pedido pelo suporte: a versao nunca vai concatenada no nome do
+      // executavel; e sempre uma pasta com o codigo da versao (pkg.version) e o
+      // app dentro dela. Em PR/branch a pasta da versao fica abaixo da pasta do
+      // PR/branch, ja que varios PRs convivem na mesma arvore de EXECUTABLES_DIR.
+      const versionDir = versionSegment || 'unversioned';
       const finalDir = isMasterBuild
-        ? path.join(baseExecutablesDir, repoName)
-        : path.join(baseExecutablesDir, repoName, refSegment);
+        ? path.join(baseExecutablesDir, repoName, versionDir)
+        : path.join(baseExecutablesDir, repoName, refSegment, versionDir);
       await fs.promises.mkdir(finalDir, { recursive: true });
       const finalPath = path.join(finalDir, artifactFileName);
       await fs.promises.copyFile(stagingPath, finalPath);
@@ -386,7 +368,8 @@ export class NodeBuilderService {
       // Copia arquivos *.example (ex.: .env.example) junto do artefato em TODOS
       // os builds (PR e master). Em PR o .example pode ter mudado e e necessario
       // para testar o executavel; finalDir ja aponta para o destino correto de
-      // cada caso (PR: EXECUTABLES_DIR/repo/ref, master: MASTER_EXECUTABLES_DIR/repo).
+      // cada caso (PR: EXECUTABLES_DIR/repo/ref/versao, master:
+      // MASTER_EXECUTABLES_DIR/repo/versao).
       await this.copyRootExampleFilesToDir(repoDir, finalDir, logger);
 
       await this.removeDirIfExists(stagingDir);
