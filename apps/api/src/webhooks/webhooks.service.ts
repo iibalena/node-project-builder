@@ -275,7 +275,14 @@ export class WebhooksService {
     return crypto.timingSafeEqual(a, b);
   }
 
-  private resolveWebhookTimestamp(payload: any, dateHeader?: string) {
+  // So um cabecalho 'date' real conta como horario de ENTREGA. Os timestamps que
+  // vem no corpo (head_commit.timestamp, pull_request.updated_at/created_at,
+  // repository.pushed_at) descrevem o CONTEUDO do evento, nao quando ele chegou:
+  // um push de commits autorados ha dias chega na hora e mesmo assim parecia
+  // "antigo" aqui, e num push de remocao de branch head_commit e nulo e sobrava o
+  // pushed_at do push anterior. Usa-los como relogio de entrega rejeitava webhook
+  // legitimo.
+  private resolveWebhookTimestamp(dateHeader?: string) {
     const parseCandidate = (raw: unknown): number | null => {
       if (raw == null) {
         return null;
@@ -309,35 +316,21 @@ export class WebhooksService {
       return Number.isFinite(parsed) ? parsed : null;
     };
 
-    const candidates = [
-      payload?.head_commit?.timestamp,
-      payload?.pull_request?.updated_at,
-      payload?.pull_request?.created_at,
-      payload?.repository?.pushed_at,
-      dateHeader,
-    ];
-
-    for (const raw of candidates) {
-      const parsed = parseCandidate(raw);
-      if (parsed != null) {
-        return parsed;
-      }
-    }
-
-    return null;
+    return parseCandidate(dateHeader);
   }
 
-  isWebhookTooOld(payload: any, dateHeader?: string): boolean {
-    if (!payload && !dateHeader) return false;
-
+  isWebhookTooOld(dateHeader?: string): boolean {
     const maxAgeMs = Number(process.env.MAX_WEBHOOK_AGE_MS ?? 300000);
     if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
       return false; // validation disabled if not configured properly
     }
 
-    const webhookTime = this.resolveWebhookTimestamp(payload, dateHeader);
-    if (!webhookTime) {
-      return true;
+    const webhookTime = this.resolveWebhookTimestamp(dateHeader);
+    if (webhookTime == null) {
+      // O GitHub nao manda cabecalho de data nas entregas, entao na pratica nao da
+      // para verificar frescura: aceita e deixa a assinatura HMAC autenticar. Falhar
+      // fechado aqui derrubava todo webhook do GitHub.
+      return false;
     }
 
     const ageMs = Date.now() - webhookTime;
