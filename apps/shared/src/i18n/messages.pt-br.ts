@@ -176,6 +176,8 @@ export const messagesPtBr: Record<string, string> = {
   'build_prep.cleanup_deferred': 'Falha temporaria ao limpar worktree (nova tentativa no proximo build do repo): {worktreeDir} erro={error}',
   'build_prep.cleanup_pending_removed': 'Worktree pendente removido: {worktreeDir}',
   'build_prep.cleanup_pending_locked': 'Worktree pendente ainda bloqueado: {worktreeDir} erro={error}',
+  'build_prep.secret_injected': 'Secret persistente injetado no worktree: {name} (de {baseDir}) build={buildId}',
+  'build_prep.secret_inject_failed': 'Falha ao injetar {name} no worktree: {error} build={buildId}',
 
   'publication.build_not_found': 'Build nao encontrado',
   'publication.artifact_missing': 'Build sem artifact para publicar',

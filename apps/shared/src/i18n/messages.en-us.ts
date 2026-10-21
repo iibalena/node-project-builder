@@ -176,6 +176,8 @@ export const messagesEnUs: Record<string, string> = {
   'build_prep.cleanup_deferred': 'Temporary failure while cleaning worktree (will retry on next build of this repo): {worktreeDir} error={error}',
   'build_prep.cleanup_pending_removed': 'Removed pending worktree: {worktreeDir}',
   'build_prep.cleanup_pending_locked': 'Pending worktree is still locked: {worktreeDir} error={error}',
+  'build_prep.secret_injected': 'Injected persistent secret into worktree: {name} (from {baseDir}) build={buildId}',
+  'build_prep.secret_inject_failed': 'Failed to inject {name} into worktree: {error} build={buildId}',
 
   'publication.build_not_found': 'Build not found',
   'publication.artifact_missing': 'Build has no artifact to publish',

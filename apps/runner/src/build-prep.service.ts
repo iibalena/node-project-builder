@@ -307,6 +307,10 @@ export class BuildPreparationService {
       if (worktreeFallbackRes.success) worktreeRes = worktreeFallbackRes;
     }
 
+    if (worktreeRes.success) {
+      await this.injectPersistentSecrets(repoDir, worktreeDir, buildId);
+    }
+
     return {
       repoDir: worktreeDir,
       baseDir: repoDir,
@@ -317,6 +321,50 @@ export class BuildPreparationService {
       worktreeRes,
       worktreeFallbackRes,
     };
+  }
+
+  // Copia arquivos de segredo persistentes (nao versionados) do clone base para o
+  // worktree efemero antes do build. Ex.: .env com chaves que nao podem ir pro Git:
+  // o operador coloca <WORKDIR>/<owner>/<repo>/.env (clone base, que persiste) e o
+  // runner injeta em cada build. Nao sobrescreve um arquivo ja versionado no repo.
+  private async injectPersistentSecrets(
+    baseDir: string,
+    worktreeDir: string,
+    buildId: number,
+  ) {
+    const names = ['.env', 'serviceAccountKey.json'];
+    for (const name of names) {
+      const src = path.join(baseDir, name);
+      const dest = path.join(worktreeDir, name);
+      const hasSrc = await fs.promises
+        .access(src)
+        .then(() => true)
+        .catch(() => false);
+      if (!hasSrc) continue;
+      const hasDest = await fs.promises
+        .access(dest)
+        .then(() => true)
+        .catch(() => false);
+      if (hasDest) continue;
+      try {
+        await fs.promises.copyFile(src, dest);
+        this.logger.log(
+          this.i18n.t('build_prep.secret_injected', {
+            name,
+            baseDir,
+            buildId,
+          }),
+        );
+      } catch (err: any) {
+        this.logger.warn(
+          this.i18n.t('build_prep.secret_inject_failed', {
+            name,
+            error: (err as any)?.message ?? String(err),
+            buildId,
+          }),
+        );
+      }
+    }
   }
 
   async checkoutRef(repoDir: string, ref: string) {
