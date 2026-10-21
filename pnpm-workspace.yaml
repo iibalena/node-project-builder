@@ -1,0 +1,10 @@
+# Desde o pnpm 10 os scripts de instalacao das dependencias sao bloqueados por
+# padrao (um postinstall roda codigo arbitrario na maquina). Os dois abaixo nao
+# fazem nada de que o projeto precise, entao ficam negados de proposito:
+#   @nestjs/core  -> "opencollective || exit 0", so o banner de doacao do Nest.
+#   unrs-resolver -> "napi-postinstall ... check", apenas confere o binario
+#                    nativo, que ja vem instalado como dependencia opcional
+#                    (@unrs/resolver-binding-win32-x64-msvc). Entra via jest.
+allowBuilds:
+  '@nestjs/core': false
+  unrs-resolver: false
