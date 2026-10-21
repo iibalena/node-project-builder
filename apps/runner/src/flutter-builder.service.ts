@@ -142,6 +142,17 @@ export class FlutterBuilderService {
     return value.replace(/\r?\n/g, '').trim();
   }
 
+  // MAPS_API_KEY_ANDROID ja vem no .env do proprio app (asset do pubspec.yaml,
+  // injetado no worktree pelo BuildPreparationService.injectPersistentSecrets).
+  // Reaproveita o mesmo valor aqui em vez de manter uma copia separada.
+  private async resolveMapsApiKey(repoDir: string): Promise<string> {
+    const envPath = path.join(repoDir, '.env');
+    if (!(await this.pathExists(envPath))) return '';
+    const content = await fs.promises.readFile(envPath, 'utf8');
+    const match = content.match(/^MAPS_API_KEY_ANDROID\s*=\s*(.*)$/m);
+    return match ? this.sanitizeEnvValue(match[1]) : '';
+  }
+
   private getAndroidSigningConfig(overrides?: {
     keystorePath?: string | null;
     storePassword?: string | null;
@@ -364,7 +375,7 @@ export class FlutterBuilderService {
         .where('repo.owner = :owner', { owner })
         .andWhere('repo.name = :name', { name })
         .getOne();
-      if (!repo || !repo.androidKeystorePath) return undefined;
+      if (!repo) return undefined;
       return {
         keystorePath: repo.androidKeystorePath,
         storePassword: repo.androidKeystoreStorePassword,
@@ -408,6 +419,15 @@ export class FlutterBuilderService {
       );
     }
 
+    const mapsApiKey = await this.resolveMapsApiKey(repoDir);
+    if (mapsApiKey) {
+      await logger.log('MAPS_API_KEY injetada no key.properties (lida do .env do app).');
+    } else {
+      await logger.log(
+        'MAPS_API_KEY_ANDROID nao encontrada no .env do app; manifestPlaceholders["MAPS_API_KEY"] ficara vazio.',
+      );
+    }
+
     const androidDir = path.join(repoDir, 'android');
     await fs.promises.mkdir(androidDir, { recursive: true });
     const keyPropertiesPath = path.join(androidDir, this.androidKeyPropertiesFile);
@@ -417,6 +437,7 @@ export class FlutterBuilderService {
       `keyPassword=${signing.keyPassword}`,
       `keyAlias=${signing.keyAlias}`,
       `storeFile=${signing.keystorePath}`,
+      `MAPS_API_KEY=${mapsApiKey}`,
       '',
     ].join('\n');
 
