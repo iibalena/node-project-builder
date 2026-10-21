@@ -110,6 +110,29 @@ export class NodeBuilderService {
     return value.replace(/[\\/:*?"<>|]/g, '-').trim();
   }
 
+  private escapeRegExp(value: string) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  private getVersionedExecutableName(
+    exePath: string,
+    version?: string,
+  ): string {
+    const currentName = path.basename(exePath);
+    const ext = path.extname(currentName);
+    const baseName = path.basename(currentName, ext);
+    const cleanVersion = this.sanitizeSegment((version ?? '').trim());
+
+    if (!cleanVersion) return currentName;
+
+    const suffixRegex = new RegExp(`-${this.escapeRegExp(cleanVersion)}$`, 'i');
+    if (suffixRegex.test(baseName)) {
+      return `${baseName}${ext}`;
+    }
+
+    return `${baseName}-${cleanVersion}${ext}`;
+  }
+
   private async removeDirIfExists(dir: string) {
     await fs.promises.rm(dir, { recursive: true, force: true });
   }
@@ -365,15 +388,23 @@ export class NodeBuilderService {
 
       await logger.log(this.i18n.t('builder.exe_selected', { exePath }));
 
-      const artifactFileName = path.basename(exePath);
-      const versionSegment = this.sanitizeSegment(
-        String(pkg.version ?? '').trim(),
-      );
-
       const repoName = this.sanitizeSegment(repoInfo?.name ?? 'unknown');
       const refSegment = build.prNumber
         ? String(build.prNumber)
         : this.sanitizeSegment(build.ref || 'master');
+      const isMasterBuild = refSegment === 'master' && !build.prNumber;
+
+      // Master segue o padrao pedido pelo suporte: uma pasta com o codigo da
+      // versao e o exe com nome limpo dentro dela. PR/branch fica no formato
+      // antigo (versao no nome, arquivo direto na pasta do PR): o painel do
+      // atendimento lista a pasta do PR e passou a mostrar a pasta da versao
+      // como se fosse um anexo, com a data da pasta no lugar da data do build.
+      const versionSegment = this.sanitizeSegment(
+        String(pkg.version ?? '').trim(),
+      );
+      const artifactFileName = isMasterBuild
+        ? path.basename(exePath)
+        : this.getVersionedExecutableName(exePath, pkg.version);
       const artifactsDir =
         process.env.ARTIFACTS_DIR ?? path.join(process.cwd(), 'artifacts');
       const stagingDir = path.join(artifactsDir, repoName, build.id.toString());
@@ -383,7 +414,6 @@ export class NodeBuilderService {
       await fs.promises.copyFile(exePath, stagingPath);
       await logger.log(this.i18n.t('builder.artifact_staged', { stagingPath }));
 
-      const isMasterBuild = refSegment === 'master' && !build.prNumber;
       const masterExecutablesDir = this.getMasterExecutablesDir();
       const baseExecutablesDir = isMasterBuild
         ? masterExecutablesDir
@@ -396,14 +426,9 @@ export class NodeBuilderService {
         );
       }
 
-      // Padrao pedido pelo suporte: a versao nunca vai concatenada no nome do
-      // executavel; e sempre uma pasta com o codigo da versao (pkg.version) e o
-      // app dentro dela. Em PR/branch a pasta da versao fica abaixo da pasta do
-      // PR/branch, ja que varios PRs convivem na mesma arvore de EXECUTABLES_DIR.
-      const versionDir = versionSegment || 'unversioned';
       const finalDir = isMasterBuild
-        ? path.join(baseExecutablesDir, repoName, versionDir)
-        : path.join(baseExecutablesDir, repoName, refSegment, versionDir);
+        ? path.join(baseExecutablesDir, repoName, versionSegment || 'unversioned')
+        : path.join(baseExecutablesDir, repoName, refSegment);
       await fs.promises.mkdir(finalDir, { recursive: true });
       const finalPath = path.join(finalDir, artifactFileName);
       await fs.promises.copyFile(stagingPath, finalPath);
@@ -412,7 +437,7 @@ export class NodeBuilderService {
       // Copia arquivos *.example (ex.: .env.example) junto do artefato em TODOS
       // os builds (PR e master). Em PR o .example pode ter mudado e e necessario
       // para testar o executavel; finalDir ja aponta para o destino correto de
-      // cada caso (PR: EXECUTABLES_DIR/repo/ref/versao, master:
+      // cada caso (PR: EXECUTABLES_DIR/repo/ref, master:
       // MASTER_EXECUTABLES_DIR/repo/versao).
       await this.copyRootExampleFilesToDir(repoDir, finalDir, logger);
 
