@@ -37,6 +37,22 @@ export class PublicationsController {
     return this.publicationsService.updateStatus(id, body);
   }
 
+  // Chamado pelo runner apos build de master de backend publicar o executavel.
+  @Post('artifact-release')
+  async artifactRelease(
+    @Body() body: { buildId: number; version?: string; artifactPath?: string },
+  ) {
+    return this.publicationsService.notifyArtifactRelease(body);
+  }
+
+  @Post(':id/resend-email')
+  async resendEmail(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { to?: string[] },
+  ) {
+    return this.publicationsService.resendReleaseEmail(id, body?.to);
+  }
+
   // Precisa vir antes do @Get() generico para nao ser capturado por ele.
   @Get('releases')
   async listReleases(@Query() query: ListReleasesDto) {

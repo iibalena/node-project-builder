@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import {
+  buildReleaseEmail,
+  ReleaseEmailData,
+} from './release-email-template';
 
 const execFileAsync = promisify(execFile);
 
@@ -53,6 +57,7 @@ export class AlertEmailService {
     to: string;
     subject: string;
     body: string;
+    html?: boolean;
   }) {
     const host = this.escapePowerShellSingleQuoted(args.host);
     const user = this.escapePowerShellSingleQuoted(args.user);
@@ -83,6 +88,7 @@ export class AlertEmailService {
       '  Body=$mailBody',
       '  Encoding=[System.Text.Encoding]::UTF8',
       '}',
+      ...(args.html ? ['$params.BodyAsHtml=$true'] : []),
       'if ($smtpUser -and $smtpPass) {',
       '  $securePass = ConvertTo-SecureString $smtpPass -AsPlainText -Force',
       '  $params.Credential = New-Object System.Management.Automation.PSCredential($smtpUser, $securePass)',
@@ -237,53 +243,19 @@ export class AlertEmailService {
     return await this.sendEmailUnconstrained(subject, body);
   }
 
-  async sendProductionReleaseEmail(args: {
-    appName: string;
-    repoFullName: string;
-    version: string | null;
-    versionCode: number | null;
-    commitSha: string;
-    releaseNotes: string | null;
-    tasks: Array<{ task: string | null; prNumber: number; title: string }>;
-    storeUrl: string | null;
-  }): Promise<{ sent: boolean; reason?: string }> {
-    const recipients = this.getReleaseRecipients();
+  async sendProductionReleaseEmail(
+    args: ReleaseEmailData & { recipientsOverride?: string[] },
+  ): Promise<{ sent: boolean; reason?: string }> {
+    const recipients = args.recipientsOverride?.length
+      ? args.recipientsOverride
+      : this.getReleaseRecipients();
+
     if (recipients.length === 0) {
       return { sent: false, reason: 'RELEASE_EMAIL_TO is not configured' };
     }
 
-    const versionLabel = args.version ?? `versionCode ${args.versionCode ?? '?'}`;
-    const subject = `[Producao] ${args.appName} ${versionLabel} publicado`;
-
-    const taskLines =
-      args.tasks.length > 0
-        ? args.tasks.map((t) =>
-            t.task
-              ? `  - Tarefa ${t.task}: ${t.title} (PR #${t.prNumber})`
-              : `  - PR #${t.prNumber}: ${t.title}`,
-          )
-        : ['  (nenhuma tarefa identificada no intervalo)'];
-
-    const body = [
-      `${args.appName} foi publicado em producao.`,
-      '',
-      `  Versao: ${versionLabel}`,
-      args.versionCode != null ? `  versionCode: ${args.versionCode}` : '',
-      `  Repositorio: ${args.repoFullName}`,
-      `  Commit: ${args.commitSha.slice(0, 7)}`,
-      args.storeUrl ? `  Loja: ${args.storeUrl}` : '',
-      '',
-      'Tarefas incluidas:',
-      ...taskLines,
-      '',
-      'Notas da versao:',
-      args.releaseNotes || '  (sem notas)',
-      '',
-    ]
-      .filter((line) => line !== '')
-      .join('\n');
-
-    return await this.sendEmailUnconstrained(subject, body, recipients);
+    const { subject, html } = buildReleaseEmail(args);
+    return await this.sendEmailUnconstrained(subject, html, recipients, true);
   }
 
   async sendWebhookRejectionAlert(args: {
@@ -315,6 +287,7 @@ export class AlertEmailService {
     subject: string,
     body: string,
     recipients?: string[],
+    html = false,
   ): Promise<{ sent: boolean; reason?: string }> {
     const resolvedRecipients = recipients ?? this.getRecipients();
     if (this.getSmtpHost().length === 0 || resolvedRecipients.length === 0) {
@@ -341,11 +314,14 @@ export class AlertEmailService {
 
     try {
       const sentAt = new Date();
-      const bodyWithTimestamp = [
-        body,
-        '---',
-        `Enviado em: ${sentAt.toISOString()} (${sentAt.toLocaleString('pt-BR')})`,
-      ].join('\n');
+      // O corpo HTML ja traz seus proprios metadados; o rodape e so para texto puro.
+      const finalBody = html
+        ? body
+        : [
+            body,
+            '---',
+            `Enviado em: ${sentAt.toISOString()} (${sentAt.toLocaleString('pt-BR')})`,
+          ].join('\n');
 
       const script = this.getSmtpScript({
         host,
@@ -356,7 +332,8 @@ export class AlertEmailService {
         from,
         to,
         subject,
-        body: bodyWithTimestamp,
+        body: finalBody,
+        html,
       });
 
       await execFileAsync('powershell', ['-NoProfile', '-Command', script], {

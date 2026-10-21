@@ -6,15 +6,19 @@ import { RepoEntity } from './repo.entity';
 export enum PublicationPlatform {
   ANDROID = 'android',
   IOS = 'ios',
+  BACKEND = 'backend',
 }
 
 export enum PublicationProvider {
   GOOGLE_PLAY = 'google-play',
+  NETWORK_SHARE = 'network-share',
 }
 
 export enum PublicationDistributionType {
   INTERNAL_APP_SHARING = 'internal-app-sharing',
   TRACK = 'track',
+  // Backend: o executavel e publicado numa pasta de rede, nao numa loja.
+  ARTIFACT = 'artifact',
 }
 
 export enum PublicationStatus {
@@ -114,4 +118,15 @@ export class PublicationEntity extends BaseEntity {
   // painel de releases nao depender de consultar o GitHub a cada leitura.
   @Column({ name: 'version_name', type: 'varchar', length: 60, nullable: true })
   versionName: string | null;
+
+  // Nome que o usuario ve no celular (android:label do manifest), nao o do repo.
+  @Column({ name: 'app_name', type: 'varchar', length: 120, nullable: true })
+  appName: string | null;
+
+  // Null = notificacao nao se aplica (so releases de producao notificam).
+  @Column({ name: 'email_sent', type: 'boolean', nullable: true })
+  emailSent: boolean | null;
+
+  @Column({ name: 'email_error', type: 'text', nullable: true })
+  emailError: string | null;
 }

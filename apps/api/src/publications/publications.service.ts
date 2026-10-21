@@ -251,13 +251,16 @@ export class PublicationsService {
     repo: RepoEntity;
     publicationId: number;
     headSha: string;
+    scope?: { track?: string; distributionType?: PublicationDistributionType };
   }): Promise<ReleaseTask[]> {
-    // Not(id): a publicacao atual ja foi salva como SUCCESS/production, entao
-    // sem isso ela mesma seria encontrada como "anterior".
+    // Not(id): a publicacao atual ja foi salva como SUCCESS, entao sem isso ela
+    // mesma seria encontrada como "anterior".
     const previous = await this.publicationRepository.findOne({
       where: {
         repositoryId: args.repo.id,
-        track: 'production',
+        ...(args.scope?.distributionType
+          ? { distributionType: args.scope.distributionType }
+          : { track: args.scope?.track ?? 'production' }),
         status: PublicationStatus.SUCCESS,
         id: Not(args.publicationId),
       },
@@ -287,14 +290,26 @@ export class PublicationsService {
     const { repo, build, publication } = args;
 
     try {
+      const ref = build.commitSha ?? repo.defaultBranch;
+
       const pubspec = await this.githubRepoService.getFileContent(
         repo.owner,
         repo.name,
         'pubspec.yaml',
-        build.commitSha ?? repo.defaultBranch,
+        ref,
       );
       publication.versionName =
         pubspec?.match(/^version:\s*(\S+)\s*$/m)?.[1] ?? null;
+
+      // android:label e o nome que o usuario ve, diferente do nome do repo.
+      const manifest = await this.githubRepoService.getFileContent(
+        repo.owner,
+        repo.name,
+        'android/app/src/main/AndroidManifest.xml',
+        ref,
+      );
+      publication.appName =
+        manifest?.match(/android:label="([^"]+)"/)?.[1]?.trim() ?? null;
 
       publication.tasks = await this.collectReleaseTasks({
         repo,
@@ -309,34 +324,195 @@ export class PublicationsService {
       );
     }
 
+    await this.sendReleaseEmail({ repo, build, publication });
+  }
+
+  // Resultado gravado na publicacao: sem isso, saber se o e-mail saiu dependia
+  // de garimpar log de terminal.
+  private async sendReleaseEmail(args: {
+    repo: RepoEntity;
+    build: BuildEntity;
+    publication: PublicationEntity;
+    recipientsOverride?: string[];
+  }): Promise<{ sent: boolean; reason?: string }> {
+    const { repo, build, publication } = args;
+    const isBackend =
+      publication.distributionType === PublicationDistributionType.ARTIFACT;
+    let outcome: { sent: boolean; reason?: string };
+
     try {
-      const result = await this.alertEmail.sendProductionReleaseEmail({
-        appName: repo.name,
+      outcome = await this.alertEmail.sendProductionReleaseEmail({
+        appName: publication.appName || repo.name,
         repoFullName: `${repo.owner}/${repo.name}`,
         version: publication.versionName,
         versionCode: publication.versionCode,
         commitSha: build.commitSha ?? '',
         releaseNotes: publication.releaseNotes,
         tasks: publication.tasks ?? [],
-        storeUrl: repo.androidAppId
-          ? `https://play.google.com/store/apps/details?id=${repo.androidAppId}`
-          : null,
+        storeUrl:
+          !isBackend && repo.androidAppId
+            ? `https://play.google.com/store/apps/details?id=${repo.androidAppId}`
+            : null,
+        kind: isBackend ? 'backend' : 'app',
+        artifactPath: isBackend ? publication.downloadUrl : null,
+        publishedAt: publication.updatedAt ?? new Date(),
+        recipientsOverride: args.recipientsOverride,
       });
-
-      if (result.sent) {
-        this.logger.log(
-          `E-mail de release de producao enviado publicationId=${publication.id} repo=${repo.owner}/${repo.name}`,
-        );
-      } else {
-        this.logger.warn(
-          `E-mail de release de producao nao enviado publicationId=${publication.id}: ${result.reason}`,
-        );
-      }
     } catch (err: any) {
+      outcome = { sent: false, reason: err?.message ?? String(err) };
+    }
+
+    if (outcome.sent) {
+      this.logger.log(
+        `E-mail de release de producao enviado publicationId=${publication.id} repo=${repo.owner}/${repo.name}`,
+      );
+    } else {
       this.logger.warn(
-        `Erro ao enviar e-mail de release de producao publicationId=${publication.id}: ${err?.message ?? err}`,
+        `E-mail de release de producao nao enviado publicationId=${publication.id}: ${outcome.reason}`,
       );
     }
+
+    // Um teste com destinatario forcado nao deve sobrescrever o status real.
+    if (!args.recipientsOverride) {
+      try {
+        publication.emailSent = outcome.sent;
+        publication.emailError = outcome.sent ? null : (outcome.reason ?? null);
+        await this.publicationRepository.save(publication);
+      } catch (err: any) {
+        this.logger.warn(
+          `Falha ao gravar status do e-mail publicationId=${publication.id}: ${err?.message ?? err}`,
+        );
+      }
+    }
+
+    return outcome;
+  }
+
+  // Backend: o build de master publica o executavel numa pasta de rede. Avisa
+  // so quando a versao muda, senao todo merge viraria e-mail.
+  async notifyArtifactRelease(args: {
+    buildId: number;
+    version?: string | null;
+    artifactPath?: string | null;
+  }) {
+    const build = await this.buildRepository.findOne({
+      where: { id: args.buildId },
+    });
+    if (!build) {
+      throw new NotFoundException(`Build ${args.buildId} nao encontrado`);
+    }
+
+    const repo = await this.repoRepository.findOne({
+      where: { id: build.repoId },
+    });
+    if (!repo) {
+      throw new NotFoundException('Repositorio do build nao encontrado');
+    }
+
+    const version = String(args.version ?? '').trim() || null;
+
+    const previous = await this.publicationRepository.findOne({
+      where: {
+        repositoryId: repo.id,
+        distributionType: PublicationDistributionType.ARTIFACT,
+        status: PublicationStatus.SUCCESS,
+      },
+      order: { createdAt: 'DESC' },
+    });
+
+    if (previous && previous.versionName === version) {
+      this.logger.log(
+        `Artifact release sem mudanca de versao repo=${repo.owner}/${repo.name} versao=${version}; notificacao ignorada`,
+      );
+      return {
+        notified: false,
+        skipped: true,
+        reason: 'versao inalterada desde a ultima notificacao',
+        version,
+      };
+    }
+
+    const publication = this.publicationRepository.create({
+      buildId: build.id,
+      repositoryId: repo.id,
+      platform: PublicationPlatform.BACKEND,
+      distributionType: PublicationDistributionType.ARTIFACT,
+      track: null,
+      commitSha: build.commitSha ?? '',
+      // Nao ha artefato hasheavel acessivel aqui; o commit identifica a entrega.
+      artifactHash: build.commitSha ?? String(build.id),
+      versionCode: null,
+      versionName: version,
+      appName: repo.name,
+      provider: PublicationProvider.NETWORK_SHARE,
+      downloadUrl: args.artifactPath ?? null,
+      status: PublicationStatus.SUCCESS,
+      releaseNotes: null,
+    });
+    await this.publicationRepository.save(publication);
+
+    try {
+      publication.tasks = await this.collectReleaseTasks({
+        repo,
+        publicationId: publication.id,
+        headSha: build.commitSha ?? '',
+        scope: { distributionType: PublicationDistributionType.ARTIFACT },
+      });
+      await this.publicationRepository.save(publication);
+    } catch (err: any) {
+      this.logger.warn(
+        `Falha ao montar tarefas do artifact release publicationId=${publication.id}: ${err?.message ?? err}`,
+      );
+    }
+
+    const outcome = await this.sendReleaseEmail({ repo, build, publication });
+
+    return {
+      notified: outcome.sent,
+      skipped: false,
+      publicationId: publication.id,
+      version,
+      tasks: publication.tasks ?? [],
+      reason: outcome.reason,
+    };
+  }
+
+  // Reenvio manual: permite testar/reenviar sem precisar publicar em producao.
+  async resendReleaseEmail(publicationId: number, to?: string[]) {
+    const publication = await this.publicationRepository.findOne({
+      where: { id: publicationId },
+    });
+    if (!publication) {
+      throw new NotFoundException(`Publicacao ${publicationId} nao encontrada`);
+    }
+    if (publication.status !== PublicationStatus.SUCCESS) {
+      throw new BadRequestException(
+        `Publicacao ${publicationId} nao esta com status SUCCESS`,
+      );
+    }
+
+    const repo = await this.repoRepository.findOne({
+      where: { id: publication.repositoryId },
+    });
+    const build = await this.buildRepository.findOne({
+      where: { id: publication.buildId },
+    });
+    if (!repo || !build) {
+      throw new NotFoundException('Repositorio ou build da publicacao nao encontrado');
+    }
+
+    const outcome = await this.sendReleaseEmail({
+      repo,
+      build,
+      publication,
+      recipientsOverride: to?.length ? to : undefined,
+    });
+
+    return {
+      publicationId: publication.id,
+      to: to?.length ? to : '(RELEASE_EMAIL_TO)',
+      ...outcome,
+    };
   }
 
   private async hashFileSha256(filePath: string) {
@@ -963,9 +1139,14 @@ export class PublicationsService {
 
   // Feed de releases de producao para o atendimento montar o painel deles.
   async listReleases(args: ListReleasesDto) {
+    // Apps (track de producao) e backends (executavel na pasta de rede) no
+    // mesmo feed: o painel do atendimento quer uma lista unica do que saiu.
     const qb = this.publicationRepository
       .createQueryBuilder('p')
-      .where('p.track = :track', { track: 'production' })
+      .where('(p.track = :track OR p.distributionType = :artifact)', {
+        track: 'production',
+        artifact: PublicationDistributionType.ARTIFACT,
+      })
       .andWhere('p.status = :status', { status: PublicationStatus.SUCCESS })
       .orderBy('p.updatedAt', 'DESC')
       .limit(args.limit ?? 50);
@@ -987,7 +1168,7 @@ export class PublicationsService {
       const repo = repoById.get(p.repositoryId);
       return {
         id: p.id,
-        app: repo?.name ?? null,
+        app: p.appName || repo?.name || null,
         repository: repo ? `${repo.owner}/${repo.name}` : null,
         version: p.versionName,
         versionCode: p.versionCode,
@@ -995,6 +1176,16 @@ export class PublicationsService {
         commitSha: p.commitSha,
         releaseNotes: p.releaseNotes,
         tasks: p.tasks ?? [],
+        emailSent: p.emailSent,
+        emailError: p.emailError,
+        kind:
+          p.distributionType === PublicationDistributionType.ARTIFACT
+            ? 'backend'
+            : 'app',
+        artifactPath:
+          p.distributionType === PublicationDistributionType.ARTIFACT
+            ? p.downloadUrl
+            : null,
         playStoreUrl: repo?.androidAppId
           ? `https://play.google.com/store/apps/details?id=${repo.androidAppId}`
           : null,

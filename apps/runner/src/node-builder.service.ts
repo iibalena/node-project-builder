@@ -114,6 +114,50 @@ export class NodeBuilderService {
     await fs.promises.rm(dir, { recursive: true, force: true });
   }
 
+  private getApiBaseUrl() {
+    const raw = String(
+      process.env.API_INTERNAL_URL ??
+        process.env.API_URL ??
+        `http://localhost:${process.env.API_PORT ?? 2999}`,
+    ).trim();
+    return raw.replace(/\/$/, '');
+  }
+
+  // Falha aqui nao pode derrubar o build: o artefato ja foi publicado.
+  private async notifyArtifactRelease(
+    buildId: number,
+    version: string | undefined,
+    artifactPath: string,
+    logger: BuildLogger,
+  ) {
+    try {
+      const res = await fetch(`${this.getApiBaseUrl()}/publications/artifact-release`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ buildId, version: version ?? null, artifactPath }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+
+      if (data?.skipped) {
+        await logger.log(
+          `Notificacao de versao ignorada: ${data.reason} (versao ${data.version ?? 'n/a'})`,
+        );
+      } else if (data?.notified) {
+        await logger.log(
+          `E-mail de nova versao enviado (versao ${data.version ?? 'n/a'}, ${(data.tasks ?? []).length} tarefa(s))`,
+        );
+      } else {
+        await logger.log(
+          `E-mail de nova versao nao enviado: ${data?.reason ?? `HTTP ${res.status}`}`,
+        );
+      }
+    } catch (err: any) {
+      await logger.log(
+        `Falha ao notificar nova versao: ${err?.message ?? String(err)}`,
+      );
+    }
+  }
+
   private async copyRootExampleFilesToDir(
     repoDir: string,
     targetDir: string,
@@ -379,6 +423,12 @@ export class NodeBuilderService {
         status: BuildStatus.SUCCESS,
         artifactPath: finalPath,
       });
+
+      // Backend nao passa por loja: quem instala precisa saber que saiu versao
+      // nova na pasta de rede. A API ignora quando a versao nao mudou.
+      if (isMasterBuild) {
+        await this.notifyArtifactRelease(build.id, pkg.version, finalPath, logger);
+      }
     } catch (err: any) {
       const error = err?.message ?? String(err);
       await logger.error(this.i18n.t('builder.error', { error }));
