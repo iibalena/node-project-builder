@@ -105,16 +105,23 @@ export class AlertEmailService {
     return firstLine || 'Unknown error';
   }
 
-  private getRecipients() {
-    const raw = String(process.env.ALERT_EMAIL_TO ?? '').trim();
-    if (!raw) {
-      return [] as string[];
-    }
-
+  private parseRecipients(raw: string) {
     return raw
       .split(/[;,]/g)
       .map((item) => item.trim())
       .filter((item) => item.length > 0);
+  }
+
+  private getRecipients() {
+    return this.parseRecipients(String(process.env.ALERT_EMAIL_TO ?? '').trim());
+  }
+
+  // Publico separado do ALERT_EMAIL_TO: falha de build interessa ao dev,
+  // release de producao interessa ao time todo.
+  private getReleaseRecipients() {
+    return this.parseRecipients(
+      String(process.env.RELEASE_EMAIL_TO ?? '').trim(),
+    );
   }
 
   private getCooldownMs() {
@@ -230,6 +237,55 @@ export class AlertEmailService {
     return await this.sendEmailUnconstrained(subject, body);
   }
 
+  async sendProductionReleaseEmail(args: {
+    appName: string;
+    repoFullName: string;
+    version: string | null;
+    versionCode: number | null;
+    commitSha: string;
+    releaseNotes: string | null;
+    tasks: Array<{ task: string | null; prNumber: number; title: string }>;
+    storeUrl: string | null;
+  }): Promise<{ sent: boolean; reason?: string }> {
+    const recipients = this.getReleaseRecipients();
+    if (recipients.length === 0) {
+      return { sent: false, reason: 'RELEASE_EMAIL_TO is not configured' };
+    }
+
+    const versionLabel = args.version ?? `versionCode ${args.versionCode ?? '?'}`;
+    const subject = `[Producao] ${args.appName} ${versionLabel} publicado`;
+
+    const taskLines =
+      args.tasks.length > 0
+        ? args.tasks.map((t) =>
+            t.task
+              ? `  - Tarefa ${t.task}: ${t.title} (PR #${t.prNumber})`
+              : `  - PR #${t.prNumber}: ${t.title}`,
+          )
+        : ['  (nenhuma tarefa identificada no intervalo)'];
+
+    const body = [
+      `${args.appName} foi publicado em producao.`,
+      '',
+      `  Versao: ${versionLabel}`,
+      args.versionCode != null ? `  versionCode: ${args.versionCode}` : '',
+      `  Repositorio: ${args.repoFullName}`,
+      `  Commit: ${args.commitSha.slice(0, 7)}`,
+      args.storeUrl ? `  Loja: ${args.storeUrl}` : '',
+      '',
+      'Tarefas incluidas:',
+      ...taskLines,
+      '',
+      'Notas da versao:',
+      args.releaseNotes || '  (sem notas)',
+      '',
+    ]
+      .filter((line) => line !== '')
+      .join('\n');
+
+    return await this.sendEmailUnconstrained(subject, body, recipients);
+  }
+
   async sendWebhookRejectionAlert(args: {
     repository: string;
     webhook: 'invalid-signature' | 'unsupported-event';
@@ -258,11 +314,13 @@ export class AlertEmailService {
   private async sendEmailUnconstrained(
     subject: string,
     body: string,
+    recipients?: string[],
   ): Promise<{ sent: boolean; reason?: string }> {
-    if (!this.isEnabled()) {
+    const resolvedRecipients = recipients ?? this.getRecipients();
+    if (this.getSmtpHost().length === 0 || resolvedRecipients.length === 0) {
       return {
         sent: false,
-        reason: 'SMTP_HOST or ALERT_EMAIL_TO is not configured',
+        reason: 'SMTP_HOST or recipient list is not configured',
       };
     }
 
@@ -272,7 +330,7 @@ export class AlertEmailService {
     const user = this.getSmtpUser();
     const pass = this.getSmtpPass();
     const from = this.getFromAddress();
-    const to = this.getRecipients().join(', ');
+    const to = resolvedRecipients.join(', ');
 
     if (!from) {
       return {

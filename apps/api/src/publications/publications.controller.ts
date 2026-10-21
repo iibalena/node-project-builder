@@ -4,6 +4,7 @@ import { PlanPublicationDto } from './dto/plan-publication.dto';
 import { CreatePublicationDto } from './dto/create-publication.dto';
 import { UpdatePublicationStatusDto } from './dto/update-publication-status.dto';
 import { ListPublicationsDto } from './dto/list-publications.dto';
+import { ListReleasesDto } from './dto/list-releases.dto';
 import { ExecutePublicationDto } from './dto/execute-publication.dto';
 
 @Controller('publications')
@@ -34,6 +35,12 @@ export class PublicationsController {
     @Body() body: UpdatePublicationStatusDto,
   ) {
     return this.publicationsService.updateStatus(id, body);
+  }
+
+  // Precisa vir antes do @Get() generico para nao ser capturado por ele.
+  @Get('releases')
+  async listReleases(@Query() query: ListReleasesDto) {
+    return this.publicationsService.listReleases(query);
   }
 
   @Get()

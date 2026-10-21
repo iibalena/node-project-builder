@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Not, Repository } from 'typeorm';
 import * as fs from 'fs';
 import { createHash } from 'crypto';
 import {
@@ -21,17 +21,20 @@ import {
   PublicationPlatform,
   PublicationProvider,
   PublicationStatus,
+  ReleaseTask,
 } from '../../../shared/src/db/entities/publication.entity';
 import { VersionCodeStateEntity } from '../../../shared/src/db/entities/version-code-state.entity';
 import { PlanPublicationDto } from './dto/plan-publication.dto';
 import { CreatePublicationDto } from './dto/create-publication.dto';
 import { UpdatePublicationStatusDto } from './dto/update-publication-status.dto';
 import { ListPublicationsDto } from './dto/list-publications.dto';
+import { ListReleasesDto } from './dto/list-releases.dto';
 import { ExecutePublicationDto } from './dto/execute-publication.dto';
 import { I18nService } from '../../../shared/src/i18n/i18n.service';
 import { GooglePlayPublisherService } from './google-play-publisher.service';
 import { GitHubRepoService } from '../repos/github-repo.service';
 import { TaskNotificationService } from './task-notification.service';
+import { AlertEmailService } from '../../../shared/src/notifications/alert-email.service';
 
 @Injectable()
 export class PublicationsService {
@@ -51,6 +54,7 @@ export class PublicationsService {
     private readonly googlePlayPublisher: GooglePlayPublisherService,
     private readonly githubRepoService: GitHubRepoService,
     private readonly taskNotification: TaskNotificationService,
+    private readonly alertEmail: AlertEmailService,
   ) {}
 
   private getGooglePlayServiceAccountPath() {
@@ -155,6 +159,184 @@ export class PublicationsService {
       '',
       `Observacao: link valido ate ${expiresText}`,
     ].join('\n');
+  }
+
+  // O Play rejeita (400) notas acima de 500 caracteres por idioma, e isso ja
+  // derrubou releases de producao silenciosamente. Corta em limite de linha
+  // para nao publicar um item pela metade.
+  private clampReleaseNotes(notes: string | null): string | null {
+    const MAX = 500;
+    const value = (notes ?? '').trim();
+    if (!value || value.length <= MAX) return notes;
+
+    const suffix = '\n(...)';
+    const budget = MAX - suffix.length;
+    const lines = value.split('\n');
+    const kept: string[] = [];
+    let used = 0;
+
+    for (const line of lines) {
+      const cost = kept.length === 0 ? line.length : line.length + 1;
+      if (used + cost > budget) break;
+      kept.push(line);
+      used += cost;
+    }
+
+    if (kept.length === 0) {
+      return `${value.slice(0, budget)}${suffix}`;
+    }
+
+    return `${kept.join('\n')}${suffix}`;
+  }
+
+  // Numero da tarefa em cascata: titulo do PR primeiro (padrao "5890 - Titulo"),
+  // depois prefixo da branch ("5890_filial_os"). Quando a convencao nao foi
+  // seguida fica null e o PR sozinho identifica a entrega.
+  private extractTaskNumber(title: string, branch: string | null) {
+    const fromTitle = title.match(/^\s*#?(\d{3,6})\b/);
+    if (fromTitle) return fromTitle[1];
+
+    const fromBranch = branch?.match(/^(\d{3,6})[_-]/);
+    if (fromBranch) return fromBranch[1];
+
+    return null;
+  }
+
+  // Le os PRs entregues entre a ultima producao publicada e o commit atual.
+  // Aceita os dois formatos de merge do GitHub (merge commit e squash).
+  private parseTasksFromCommits(messages: string[]): ReleaseTask[] {
+    const byPr = new Map<number, ReleaseTask>();
+
+    for (const message of messages) {
+      const lines = message.split('\n');
+      const first = lines[0]?.trim() ?? '';
+
+      let prNumber: number | null = null;
+      let branch: string | null = null;
+      let title = '';
+
+      const mergeMatch = first.match(
+        /^Merge pull request #(\d+) from [^\s/]+\/(\S+)/,
+      );
+      if (mergeMatch) {
+        prNumber = Number(mergeMatch[1]);
+        branch = mergeMatch[2];
+        title =
+          lines
+            .slice(1)
+            .map((l) => l.trim())
+            .find((l) => l.length > 0) ?? branch;
+      } else {
+        const squashMatch = first.match(/^(.+)\s\(#(\d+)\)$/);
+        if (squashMatch) {
+          title = squashMatch[1].trim();
+          prNumber = Number(squashMatch[2]);
+        }
+      }
+
+      if (prNumber == null || byPr.has(prNumber)) continue;
+
+      byPr.set(prNumber, {
+        task: this.extractTaskNumber(title, branch),
+        prNumber,
+        title,
+        issueUrl: null,
+      });
+    }
+
+    return [...byPr.values()];
+  }
+
+  private async collectReleaseTasks(args: {
+    repo: RepoEntity;
+    publicationId: number;
+    headSha: string;
+  }): Promise<ReleaseTask[]> {
+    // Not(id): a publicacao atual ja foi salva como SUCCESS/production, entao
+    // sem isso ela mesma seria encontrada como "anterior".
+    const previous = await this.publicationRepository.findOne({
+      where: {
+        repositoryId: args.repo.id,
+        track: 'production',
+        status: PublicationStatus.SUCCESS,
+        id: Not(args.publicationId),
+      },
+      order: { createdAt: 'DESC' },
+    });
+
+    if (!previous?.commitSha || previous.commitSha === args.headSha) {
+      return [];
+    }
+
+    const commits = await this.githubRepoService.compareCommits(
+      args.repo.owner,
+      args.repo.name,
+      previous.commitSha,
+      args.headSha,
+    );
+
+    return this.parseTasksFromCommits(commits.map((c) => c.message));
+  }
+
+  // Nunca pode derrubar a publicacao: nesse ponto a release ja foi pro ar.
+  private async notifyProductionRelease(args: {
+    repo: RepoEntity;
+    build: BuildEntity;
+    publication: PublicationEntity;
+  }) {
+    const { repo, build, publication } = args;
+
+    try {
+      const pubspec = await this.githubRepoService.getFileContent(
+        repo.owner,
+        repo.name,
+        'pubspec.yaml',
+        build.commitSha ?? repo.defaultBranch,
+      );
+      publication.versionName =
+        pubspec?.match(/^version:\s*(\S+)\s*$/m)?.[1] ?? null;
+
+      publication.tasks = await this.collectReleaseTasks({
+        repo,
+        publicationId: publication.id,
+        headSha: build.commitSha ?? '',
+      });
+
+      await this.publicationRepository.save(publication);
+    } catch (err: any) {
+      this.logger.warn(
+        `Falha ao montar dados da release publicationId=${publication.id}: ${err?.message ?? err}`,
+      );
+    }
+
+    try {
+      const result = await this.alertEmail.sendProductionReleaseEmail({
+        appName: repo.name,
+        repoFullName: `${repo.owner}/${repo.name}`,
+        version: publication.versionName,
+        versionCode: publication.versionCode,
+        commitSha: build.commitSha ?? '',
+        releaseNotes: publication.releaseNotes,
+        tasks: publication.tasks ?? [],
+        storeUrl: repo.androidAppId
+          ? `https://play.google.com/store/apps/details?id=${repo.androidAppId}`
+          : null,
+      });
+
+      if (result.sent) {
+        this.logger.log(
+          `E-mail de release de producao enviado publicationId=${publication.id} repo=${repo.owner}/${repo.name}`,
+        );
+      } else {
+        this.logger.warn(
+          `E-mail de release de producao nao enviado publicationId=${publication.id}: ${result.reason}`,
+        );
+      }
+    } catch (err: any) {
+      this.logger.warn(
+        `Erro ao enviar e-mail de release de producao publicationId=${publication.id}: ${err?.message ?? err}`,
+      );
+    }
   }
 
   private async hashFileSha256(filePath: string) {
@@ -585,6 +767,10 @@ export class PublicationsService {
           };
         }
 
+        publication.releaseNotes = this.clampReleaseNotes(
+          publication.releaseNotes,
+        );
+
         const result = await this.googlePlayPublisher.publishBundle(
           {
             serviceAccountJsonPath,
@@ -629,6 +815,10 @@ export class PublicationsService {
         publication.certificateFingerprint = null;
         publication.expiresAt = null;
         await this.publicationRepository.save(publication);
+
+        if (!dto.dryRun && (publication.track ?? '') === 'production') {
+          await this.notifyProductionRelease({ repo, build, publication });
+        }
 
         this.logger.log(
           this.i18n.t('publication.execute_result', {
@@ -732,14 +922,19 @@ export class PublicationsService {
         }),
       );
     } catch (err: any) {
+      const message =
+        err instanceof HttpException
+          ? JSON.stringify(err.getResponse())
+          : (err?.message ?? String(err));
+
       publication.status = PublicationStatus.FAILED;
+      publication.errorMessage = message;
       await this.publicationRepository.save(publication);
 
       if (err instanceof HttpException) {
         throw err;
       }
 
-      const message = err?.message ?? String(err);
       this.logger.error(
         this.i18n.t('publication.execute_error', {
           publicationId: publication.id,
@@ -764,6 +959,47 @@ export class PublicationsService {
     }
 
     return this.publicationRepository.save(publication);
+  }
+
+  // Feed de releases de producao para o atendimento montar o painel deles.
+  async listReleases(args: ListReleasesDto) {
+    const qb = this.publicationRepository
+      .createQueryBuilder('p')
+      .where('p.track = :track', { track: 'production' })
+      .andWhere('p.status = :status', { status: PublicationStatus.SUCCESS })
+      .orderBy('p.updatedAt', 'DESC')
+      .limit(args.limit ?? 50);
+
+    if (args.repositoryId) {
+      qb.andWhere('p.repositoryId = :repositoryId', {
+        repositoryId: args.repositoryId,
+      });
+    }
+
+    const publications = await qb.getMany();
+    const repoIds = [...new Set(publications.map((p) => p.repositoryId))];
+    const repos = repoIds.length
+      ? await this.repoRepository.findBy({ id: In(repoIds) })
+      : [];
+    const repoById = new Map(repos.map((r) => [r.id, r]));
+
+    return publications.map((p) => {
+      const repo = repoById.get(p.repositoryId);
+      return {
+        id: p.id,
+        app: repo?.name ?? null,
+        repository: repo ? `${repo.owner}/${repo.name}` : null,
+        version: p.versionName,
+        versionCode: p.versionCode,
+        publishedAt: p.updatedAt,
+        commitSha: p.commitSha,
+        releaseNotes: p.releaseNotes,
+        tasks: p.tasks ?? [],
+        playStoreUrl: repo?.androidAppId
+          ? `https://play.google.com/store/apps/details?id=${repo.androidAppId}`
+          : null,
+      };
+    });
   }
 
   async list(args: ListPublicationsDto) {

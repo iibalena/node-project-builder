@@ -10,6 +10,7 @@ import { I18nModule } from '../../../shared/src/i18n/i18n.module';
 import { GooglePlayPublisherService } from './google-play-publisher.service';
 import { GitHubRepoService } from '../repos/github-repo.service';
 import { TaskNotificationService } from './task-notification.service';
+import { AlertEmailService } from '../../../shared/src/notifications/alert-email.service';
 
 @Module({
   imports: [
@@ -27,6 +28,7 @@ import { TaskNotificationService } from './task-notification.service';
     GooglePlayPublisherService,
     GitHubRepoService,
     TaskNotificationService,
+    AlertEmailService,
   ],
 })
 export class PublicationsModule {}

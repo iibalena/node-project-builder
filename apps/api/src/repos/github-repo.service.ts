@@ -201,4 +201,70 @@ export class GitHubRepoService {
       req.end();
     });
   }
+
+  // O compare devolve no maximo 250 commits por pagina; paginamos para nao
+  // perder PRs em releases grandes (ja tivemos intervalo com 354 commits).
+  async compareCommits(
+    owner: string,
+    repo: string,
+    base: string,
+    head: string,
+  ): Promise<Array<{ sha: string; message: string }>> {
+    const collected: Array<{ sha: string; message: string }> = [];
+
+    for (let page = 1; page <= 4; page += 1) {
+      const data = await this.requestJson<{
+        commits?: Array<{ sha?: string; commit?: { message?: string } }>;
+      }>(
+        `/repos/${owner}/${repo}/compare/${base}...${head}?per_page=250&page=${page}`,
+      );
+
+      const commits = data?.commits ?? [];
+      for (const c of commits) {
+        collected.push({
+          sha: String(c?.sha ?? ''),
+          message: String(c?.commit?.message ?? ''),
+        });
+      }
+
+      if (commits.length < 250) break;
+    }
+
+    return collected;
+  }
+
+  async getFileContent(
+    owner: string,
+    repo: string,
+    path: string,
+    ref: string,
+  ): Promise<string | null> {
+    try {
+      const data = await this.requestJson<{ content?: string }>(
+        `/repos/${owner}/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`,
+      );
+      if (!data?.content) return null;
+      return Buffer.from(data.content, 'base64').toString('utf8');
+    } catch {
+      return null;
+    }
+  }
+
+  async getPullRequest(
+    owner: string,
+    repo: string,
+    prNumber: number,
+  ): Promise<{ number: number; title: string; body: string }> {
+    const data = await this.requestJson<{
+      number?: number;
+      title?: string;
+      body?: string | null;
+    }>(`/repos/${owner}/${repo}/pulls/${prNumber}`);
+
+    return {
+      number: Number(data?.number ?? prNumber),
+      title: String(data?.title ?? ''),
+      body: String(data?.body ?? ''),
+    };
+  }
 }

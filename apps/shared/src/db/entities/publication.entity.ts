@@ -24,6 +24,16 @@ export enum PublicationStatus {
   SKIPPED = 'SKIPPED',
 }
 
+// Tarefa entregue numa release. `task` e o numero usado no dia a dia (vem do
+// titulo ou da branch do PR); quando a convencao nao foi seguida fica null e
+// sobra o PR como identificacao.
+export interface ReleaseTask {
+  task: string | null;
+  prNumber: number;
+  title: string;
+  issueUrl: string | null;
+}
+
 @Index([
   'repositoryId',
   'platform',
@@ -93,4 +103,15 @@ export class PublicationEntity extends BaseEntity {
 
   @Column({ name: 'release_notes', type: 'text', nullable: true })
   releaseNotes: string | null;
+
+  @Column({ name: 'error_message', type: 'text', nullable: true })
+  errorMessage: string | null;
+
+  @Column({ name: 'tasks', type: 'jsonb', nullable: true })
+  tasks: ReleaseTask[] | null;
+
+  // Versao do pubspec no commit publicado (ex.: "1.0.14+1222"). Guardada para o
+  // painel de releases nao depender de consultar o GitHub a cada leitura.
+  @Column({ name: 'version_name', type: 'varchar', length: 60, nullable: true })
+  versionName: string | null;
 }
