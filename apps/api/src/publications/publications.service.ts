@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Not, Repository } from 'typeorm';
+import { DataSource, In, LessThan, Not, Repository } from 'typeorm';
 import * as fs from 'fs';
 import { createHash } from 'crypto';
 import {
@@ -22,6 +22,7 @@ import {
   PublicationProvider,
   PublicationStatus,
   ReleaseTask,
+  ChangeSummaryEntry,
 } from '../../../shared/src/db/entities/publication.entity';
 import { VersionCodeStateEntity } from '../../../shared/src/db/entities/version-code-state.entity';
 import { PlanPublicationDto } from './dto/plan-publication.dto';
@@ -35,6 +36,8 @@ import { GooglePlayPublisherService } from './google-play-publisher.service';
 import { GitHubRepoService } from '../repos/github-repo.service';
 import { TaskNotificationService } from './task-notification.service';
 import { AlertEmailService } from '../../../shared/src/notifications/alert-email.service';
+import { parseTasksFromCommits } from '../../../shared/src/releases/pr-tasks';
+import { ReleaseNotesAiService } from '../releases/release-notes-ai.service';
 
 @Injectable()
 export class PublicationsService {
@@ -55,6 +58,7 @@ export class PublicationsService {
     private readonly githubRepoService: GitHubRepoService,
     private readonly taskNotification: TaskNotificationService,
     private readonly alertEmail: AlertEmailService,
+    private readonly releaseNotesAi: ReleaseNotesAiService,
   ) {}
 
   private getGooglePlayServiceAccountPath() {
@@ -189,70 +193,17 @@ export class PublicationsService {
     return `${kept.join('\n')}${suffix}`;
   }
 
-  // Numero da tarefa em cascata: titulo do PR primeiro (padrao "5890 - Titulo"),
-  // depois prefixo da branch ("5890_filial_os"). Quando a convencao nao foi
-  // seguida fica null e o PR sozinho identifica a entrega.
-  private extractTaskNumber(title: string, branch: string | null) {
-    const fromTitle = title.match(/^\s*#?(\d{3,6})\b/);
-    if (fromTitle) return fromTitle[1];
-
-    const fromBranch = branch?.match(/^(\d{3,6})[_-]/);
-    if (fromBranch) return fromBranch[1];
-
-    return null;
-  }
-
-  // Le os PRs entregues entre a ultima producao publicada e o commit atual.
-  // Aceita os dois formatos de merge do GitHub (merge commit e squash).
-  private parseTasksFromCommits(messages: string[]): ReleaseTask[] {
-    const byPr = new Map<number, ReleaseTask>();
-
-    for (const message of messages) {
-      const lines = message.split('\n');
-      const first = lines[0]?.trim() ?? '';
-
-      let prNumber: number | null = null;
-      let branch: string | null = null;
-      let title = '';
-
-      const mergeMatch = first.match(
-        /^Merge pull request #(\d+) from [^\s/]+\/(\S+)/,
-      );
-      if (mergeMatch) {
-        prNumber = Number(mergeMatch[1]);
-        branch = mergeMatch[2];
-        title =
-          lines
-            .slice(1)
-            .map((l) => l.trim())
-            .find((l) => l.length > 0) ?? branch;
-      } else {
-        const squashMatch = first.match(/^(.+)\s\(#(\d+)\)$/);
-        if (squashMatch) {
-          title = squashMatch[1].trim();
-          prNumber = Number(squashMatch[2]);
-        }
-      }
-
-      if (prNumber == null || byPr.has(prNumber)) continue;
-
-      byPr.set(prNumber, {
-        task: this.extractTaskNumber(title, branch),
-        prNumber,
-        title,
-        issueUrl: null,
-      });
-    }
-
-    return [...byPr.values()];
-  }
-
   private async collectReleaseTasks(args: {
     repo: RepoEntity;
     publicationId: number;
     headSha: string;
     scope?: { track?: string; distributionType?: PublicationDistributionType };
-  }): Promise<ReleaseTask[]> {
+    // Usado quando nao existe publicacao anterior (primeira notificacao do
+    // repo): sem isso a primeira release sairia sempre sem tarefa nenhuma.
+    fallbackBaselineSha?: string | null;
+  }): Promise<{ tasks: ReleaseTask[]; subjects: string[] }> {
+    const empty = { tasks: [] as ReleaseTask[], subjects: [] as string[] };
+
     // Not(id): a publicacao atual ja foi salva como SUCCESS, entao sem isso ela
     // mesma seria encontrada como "anterior".
     const previous = await this.publicationRepository.findOne({
@@ -267,18 +218,89 @@ export class PublicationsService {
       order: { createdAt: 'DESC' },
     });
 
-    if (!previous?.commitSha || previous.commitSha === args.headSha) {
-      return [];
+    const baseline = previous?.commitSha || args.fallbackBaselineSha || null;
+    if (!baseline || baseline === args.headSha) {
+      return empty;
     }
 
     const commits = await this.githubRepoService.compareCommits(
       args.repo.owner,
       args.repo.name,
-      previous.commitSha,
+      baseline,
       args.headSha,
     );
 
-    return this.parseTasksFromCommits(commits.map((c) => c.message));
+    const messages = commits.map((c) => c.message);
+    const subjects = messages
+      .map((m) => m.split('\n')[0].trim())
+      .filter((s) => s && !/^Merge (pull request|branch|remote-tracking)/i.test(s));
+
+    return { tasks: parseTasksFromCommits(messages), subjects };
+  }
+
+  // Busca o corpo do PR e a tarefa linkada ("Fixes <url>") para a IA ter o que
+  // foi feito e o porque, em vez de so o titulo do PR.
+  private async buildChangeSummary(
+    repo: RepoEntity,
+    tasks: ReleaseTask[],
+  ): Promise<ChangeSummaryEntry[] | null> {
+    if (!tasks.length) return null;
+
+    // Teto defensivo: release gigante nao vira dezenas de chamadas ao GitHub.
+    const selected = tasks.slice(0, 15);
+
+    const items = await Promise.all(
+      selected.map(async (task) => {
+        let prBody: string | null = null;
+        let issueTitle: string | null = null;
+        let issueBody: string | null = null;
+        let issueLabels: string[] = [];
+
+        try {
+          const pr = await this.githubRepoService.getPullRequest(
+            repo.owner,
+            repo.name,
+            task.prNumber,
+          );
+          prBody = pr.body || null;
+
+          const link = (pr.body ?? '').match(
+            /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)/i,
+          );
+          if (link) {
+            const issue = await this.githubRepoService.getIssue(
+              link[1],
+              link[2],
+              Number(link[3]),
+            );
+            if (issue) {
+              issueTitle = issue.title;
+              issueBody = issue.body;
+              issueLabels = issue.labels;
+            }
+          }
+        } catch (err: any) {
+          this.logger.warn(
+            `Falha ao buscar detalhes do PR #${task.prNumber} (${repo.owner}/${repo.name}): ${err?.message ?? err}`,
+          );
+        }
+
+        return {
+          prNumber: task.prNumber,
+          task: task.task,
+          title: task.title,
+          prBody,
+          issueTitle,
+          issueBody,
+          issueLabels,
+        };
+      }),
+    );
+
+    return this.releaseNotesAi.generateChangeSummary({
+      appName: repo.name,
+      items,
+    });
   }
 
   // Nunca pode derrubar a publicacao: nesse ponto a release ja foi pro ar.
@@ -311,11 +333,17 @@ export class PublicationsService {
       publication.appName =
         manifest?.match(/android:label="([^"]+)"/)?.[1]?.trim() ?? null;
 
-      publication.tasks = await this.collectReleaseTasks({
+      publication.tasks = (
+        await this.collectReleaseTasks({
+          repo,
+          publicationId: publication.id,
+          headSha: build.commitSha ?? '',
+        })
+      ).tasks;
+      publication.changeSummary = await this.buildChangeSummary(
         repo,
-        publicationId: publication.id,
-        headSha: build.commitSha ?? '',
-      });
+        publication.tasks,
+      );
 
       await this.publicationRepository.save(publication);
     } catch (err: any) {
@@ -336,6 +364,14 @@ export class PublicationsService {
     recipientsOverride?: string[];
   }): Promise<{ sent: boolean; reason?: string }> {
     const { repo, build, publication } = args;
+
+    if (!repo.notifyReleases) {
+      this.logger.log(
+        `Notificacao desativada para ${repo.owner}/${repo.name} (notifyReleases=false) publicationId=${publication.id}`,
+      );
+      return { sent: false, reason: 'notificacao desativada para este repo' };
+    }
+
     const isBackend =
       publication.distributionType === PublicationDistributionType.ARTIFACT;
     let outcome: { sent: boolean; reason?: string };
@@ -349,6 +385,7 @@ export class PublicationsService {
         commitSha: build.commitSha ?? '',
         releaseNotes: publication.releaseNotes,
         tasks: publication.tasks ?? [],
+        changeSummary: publication.changeSummary ?? [],
         storeUrl:
           !isBackend && repo.androidAppId
             ? `https://play.google.com/store/apps/details?id=${repo.androidAppId}`
@@ -452,16 +489,38 @@ export class PublicationsService {
     await this.publicationRepository.save(publication);
 
     try {
-      publication.tasks = await this.collectReleaseTasks({
+      // Primeira notificacao do repo nao tem publicacao anterior para comparar;
+      // cai no build de master bem-sucedido anterior a este.
+      const previousBuild = await this.buildRepository.findOne({
+        where: {
+          repoId: repo.id,
+          ref: repo.defaultBranch || 'master',
+          status: BuildStatus.SUCCESS,
+          id: LessThan(build.id),
+        },
+        order: { id: 'DESC' },
+      });
+
+      const { tasks, subjects } = await this.collectReleaseTasks({
         repo,
         publicationId: publication.id,
         headSha: build.commitSha ?? '',
         scope: { distributionType: PublicationDistributionType.ARTIFACT },
+        fallbackBaselineSha: previousBuild?.commitSha ?? null,
       });
+
+      publication.tasks = tasks;
+      publication.releaseNotes = await this.releaseNotesAi.generate({
+        appName: repo.name,
+        tasks,
+        commitSubjects: subjects,
+      });
+      publication.changeSummary = await this.buildChangeSummary(repo, tasks);
+
       await this.publicationRepository.save(publication);
     } catch (err: any) {
       this.logger.warn(
-        `Falha ao montar tarefas do artifact release publicationId=${publication.id}: ${err?.message ?? err}`,
+        `Falha ao montar dados do artifact release publicationId=${publication.id}: ${err?.message ?? err}`,
       );
     }
 

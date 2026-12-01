@@ -11,6 +11,7 @@ import { GooglePlayPublisherService } from './google-play-publisher.service';
 import { GitHubRepoService } from '../repos/github-repo.service';
 import { TaskNotificationService } from './task-notification.service';
 import { AlertEmailService } from '../../../shared/src/notifications/alert-email.service';
+import { ReleaseNotesAiService } from '../releases/release-notes-ai.service';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { AlertEmailService } from '../../../shared/src/notifications/alert-email
     GitHubRepoService,
     TaskNotificationService,
     AlertEmailService,
+    ReleaseNotesAiService,
   ],
 })
 export class PublicationsModule {}

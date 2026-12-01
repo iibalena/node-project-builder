@@ -28,6 +28,14 @@ export enum PublicationStatus {
   SKIPPED = 'SKIPPED',
 }
 
+// Explicacao de uma entrega escrita para o time interno (atendimento, suporte,
+// comercial), a partir do PR e da tarefa no rastreador.
+export interface ChangeSummaryEntry {
+  prNumber: number;
+  titulo: string;
+  descricao: string;
+}
+
 // Tarefa entregue numa release. `task` e o numero usado no dia a dia (vem do
 // titulo ou da branch do PR); quando a convencao nao foi seguida fica null e
 // sobra o PR como identificacao.
@@ -129,4 +137,9 @@ export class PublicationEntity extends BaseEntity {
 
   @Column({ name: 'email_error', type: 'text', nullable: true })
   emailError: string | null;
+
+  // Resumo por tarefa escrito para o time interno (e-mail), separado das notas
+  // curtas que vao para a loja.
+  @Column({ name: 'change_summary', type: 'jsonb', nullable: true })
+  changeSummary: ChangeSummaryEntry[] | null;
 }

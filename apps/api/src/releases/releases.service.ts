@@ -10,6 +10,8 @@ import { RepoEntity } from '../../../shared/src/db/entities/repo.entity';
 import { RepoType } from '../../../shared/src/db/entities/repo-type.enum';
 import { GooglePlayPublisherService } from '../publications/google-play-publisher.service';
 import { CreateReleaseDto } from './dto/create-release.dto';
+import { ReleaseNotesAiService } from './release-notes-ai.service';
+import { parseTasksFromCommits } from '../../../shared/src/releases/pr-tasks';
 
 @Injectable()
 export class ReleasesService {
@@ -19,6 +21,7 @@ export class ReleasesService {
     @InjectRepository(RepoEntity)
     private readonly repoRepository: Repository<RepoEntity>,
     private readonly googlePlayPublisher: GooglePlayPublisherService,
+    private readonly releaseNotesAi: ReleaseNotesAiService,
   ) {}
 
   private ghToken() {
@@ -134,6 +137,49 @@ export class ReleasesService {
     return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
   }
 
+  // Nome que o usuario ve no celular; cai no nome do repo se nao achar.
+  private async appDisplayName(repo: RepoEntity, branch: string) {
+    try {
+      const manifest = await this.ghGetFile(
+        `${repo.owner}/${repo.name}`,
+        'android/app/src/main/AndroidManifest.xml',
+        branch,
+      );
+      return (
+        manifest.content.match(/android:label="([^"]+)"/)?.[1]?.trim() ||
+        repo.name
+      );
+    } catch {
+      return repo.name;
+    }
+  }
+
+  private async notesFromAi(
+    repo: RepoEntity,
+    commits: any[],
+  ): Promise<string | null> {
+    if (!this.releaseNotesAi.isEnabled()) return null;
+
+    const messages = commits.map((c) => String(c.commit?.message ?? ''));
+    const tasks = parseTasksFromCommits(messages);
+
+    // Mesma regra do notesFromCommits: parar na release anterior.
+    const subjects: string[] = [];
+    for (const message of messages) {
+      const subject = message.split('\n')[0].trim();
+      if (!subject) continue;
+      if (/^chore\(release\)/i.test(subject)) break;
+      if (/^Merge (pull request|branch|remote-tracking)/i.test(subject)) continue;
+      subjects.push(subject);
+    }
+
+    return this.releaseNotesAi.generate({
+      appName: await this.appDisplayName(repo, repo.defaultBranch || 'master'),
+      tasks,
+      commitSubjects: subjects,
+    });
+  }
+
   private notesFromCommits(commits: any[]): string {
     const items: string[] = [];
     for (const c of commits) {
@@ -210,10 +256,13 @@ export class ReleasesService {
     }
     const newVersion = `${newName}+${newCode}`;
 
-    // 3) release notes (payload ou auto dos commits)
+    // 3) release notes: payload tem precedencia; senao a IA escreve para o
+    // usuario final; sem chave ou em caso de erro, cai nos commits.
     let releaseNotes = dto.releaseNotes?.trim();
     if (!releaseNotes) {
-      releaseNotes = this.notesFromCommits(await this.ghCommits(repoFull, branch));
+      const commits = await this.ghCommits(repoFull, branch);
+      releaseNotes =
+        (await this.notesFromAi(repo, commits)) ?? this.notesFromCommits(commits);
     }
 
     // 4) bump + commit no branch default

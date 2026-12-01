@@ -267,4 +267,28 @@ export class GitHubRepoService {
       body: String(data?.body ?? ''),
     };
   }
+
+  async getIssue(
+    owner: string,
+    repo: string,
+    issueNumber: number,
+  ): Promise<{ title: string; body: string; labels: string[] } | null> {
+    try {
+      const data = await this.requestJson<{
+        title?: string;
+        body?: string | null;
+        labels?: Array<{ name?: string } | string>;
+      }>(`/repos/${owner}/${repo}/issues/${issueNumber}`);
+
+      return {
+        title: String(data?.title ?? ''),
+        body: String(data?.body ?? ''),
+        labels: (data?.labels ?? [])
+          .map((l) => (typeof l === 'string' ? l : String(l?.name ?? '')))
+          .filter((l) => l.length > 0),
+      };
+    } catch {
+      return null;
+    }
+  }
 }

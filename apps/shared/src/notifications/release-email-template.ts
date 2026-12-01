@@ -1,4 +1,7 @@
-import { ReleaseTask } from '../db/entities/publication.entity';
+import {
+  ChangeSummaryEntry,
+  ReleaseTask,
+} from '../db/entities/publication.entity';
 
 export interface ReleaseEmailData {
   appName: string;
@@ -13,6 +16,8 @@ export interface ReleaseEmailData {
   // 'backend' troca a loja pelo caminho de rede onde o executavel foi publicado.
   kind?: 'app' | 'backend';
   artifactPath?: string | null;
+  // Explicacao por tarefa para o time interno; quando vazio cai na lista simples.
+  changeSummary?: ChangeSummaryEntry[];
 }
 
 const COLORS = {
@@ -112,6 +117,31 @@ function renderTasks(tasks: ReleaseTask[], repoFullName: string) {
   return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:collapse;">${rows}</table>`;
 }
 
+// Bloco detalhado: cada entrega com o que mudou e, quando se sabe, por que.
+function renderChangeSummary(
+  summary: ChangeSummaryEntry[],
+  tasks: ReleaseTask[],
+  repoFullName: string,
+) {
+  const taskByPr = new Map(tasks.map((t) => [t.prNumber, t]));
+
+  return summary
+    .map((entry) => {
+      const task = taskByPr.get(entry.prNumber);
+      const prUrl = `https://github.com/${repoFullName}/pull/${entry.prNumber}`;
+      const ref = task?.task
+        ? `Tarefa ${escapeHtml(task.task)} · PR #${entry.prNumber}`
+        : `PR #${entry.prNumber}`;
+
+      return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:collapse;margin-bottom:18px;">
+  <tr><td style="padding:0 0 4px;color:${COLORS.ink};font-size:15px;font-weight:600;line-height:1.4;">${escapeHtml(entry.titulo)}</td></tr>
+  <tr><td style="padding:0 0 6px;color:${COLORS.body};font-size:14px;line-height:1.6;">${escapeHtml(entry.descricao)}</td></tr>
+  <tr><td><a href="${prUrl}" style="color:${COLORS.muted};font-size:12px;text-decoration:none;">${ref}</a></td></tr>
+</table>`;
+    })
+    .join('');
+}
+
 function section(title: string, content: string) {
   return `<tr><td style="padding:22px 28px 0;">
   <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:${COLORS.muted};margin-bottom:10px;">${title}</div>
@@ -135,6 +165,7 @@ export function buildReleaseEmail(data: ReleaseEmailData): {
 
   const publishedLabel = data.publishedAt.toLocaleString('pt-BR');
   const taskCount = data.tasks.length;
+  const summaryCount = data.changeSummary?.length ?? 0;
 
   // Caminho de rede nao vira link clicavel (clientes de e-mail bloqueiam file://),
   // entao vai como texto selecionavel.
@@ -170,9 +201,11 @@ export function buildReleaseEmail(data: ReleaseEmailData): {
 
   ${section(
     `O que mudou nesta versão${taskCount ? ` (${taskCount})` : ''}`,
-    taskCount
-      ? renderTasks(data.tasks, data.repoFullName)
-      : renderNotes(data.releaseNotes),
+    summaryCount
+      ? renderChangeSummary(data.changeSummary!, data.tasks, data.repoFullName)
+      : taskCount
+        ? renderTasks(data.tasks, data.repoFullName)
+        : renderNotes(data.releaseNotes),
   )}
 
   <tr><td style="padding:24px 28px 26px;">
