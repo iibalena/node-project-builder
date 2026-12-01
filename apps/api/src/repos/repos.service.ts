@@ -95,6 +95,7 @@ export class ReposService {
       androidKeystoreKeyAlias: data.androidKeystoreKeyAlias?.trim() || null,
       androidKeystoreStorePassword: data.androidKeystoreStorePassword || null,
       androidKeystoreKeyPassword: data.androidKeystoreKeyPassword || null,
+      sampleEnvPath: data.sampleEnvPath?.trim() || null,
     });
 
     let saved: RepoEntity;
@@ -195,6 +196,10 @@ export class ReposService {
       repo.playProductionReady = data.playProductionReady;
     }
 
+    if (typeof data.notifyReleases === 'boolean') {
+      repo.notifyReleases = data.notifyReleases;
+    }
+
     if (data.playInternalTestingUrl === null) {
       repo.playInternalTestingUrl = null;
     } else if (typeof data.playInternalTestingUrl === 'string') {
@@ -233,6 +238,13 @@ export class ReposService {
         data.androidKeystoreKeyPassword.length > 0
           ? data.androidKeystoreKeyPassword
           : null;
+    }
+
+    if (data.sampleEnvPath === null) {
+      repo.sampleEnvPath = null;
+    } else if (typeof data.sampleEnvPath === 'string') {
+      const value = data.sampleEnvPath.trim();
+      repo.sampleEnvPath = value.length > 0 ? value : null;
     }
 
     const saved = await this.repoRepository.save(repo);

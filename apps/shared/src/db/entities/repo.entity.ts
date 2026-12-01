@@ -62,6 +62,11 @@ export class RepoEntity extends BaseEntity {
   @Column({ name: 'play_internal_testing_url', type: 'text', nullable: true })
   playInternalTestingUrl: string | null;
 
+  // Quando false, versoes deste repo nao disparam e-mail de release. Para
+  // projetos internos que nao interessam ao time todo (ex.: ultra-atendimento-ws).
+  @Column({ name: 'notify_releases', type: 'boolean', default: true })
+  notifyReleases: boolean;
+
   // Keystore Android por-app (override do global do .env). Quando null, usa o .env.
   // Ex.: o app pode ter sido registrado no Play com uma chave de upload propria.
   @Column({ name: 'android_keystore_path', type: 'text', nullable: true })
@@ -91,6 +96,12 @@ export class RepoEntity extends BaseEntity {
     select: false,
   })
   androidKeystoreKeyPassword: string | null;
+
+  // Arquivo de exemplo (ex.: .env) publicado junto do executavel no master.
+  // Fica fora do Git porque tem valores de ambiente; o operador coloca o
+  // arquivo numa pasta do servidor e aponta o caminho completo aqui.
+  @Column({ name: 'sample_env_path', type: 'text', nullable: true })
+  sampleEnvPath: string | null;
 
   @OneToMany(() => BuildEntity, (b) => b.repo)
   builds: BuildEntity[];

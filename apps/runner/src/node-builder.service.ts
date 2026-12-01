@@ -37,6 +37,21 @@ export class NodeBuilderService {
     const literal = content.match(/\boutput\s*:\s*['"]([^'"]+\.exe)['"]/i);
     if (literal?.[1]) return literal[1];
 
+    // output: VARIAVEL  (const/let/var VARIAVEL = '...exe' definida no próprio arquivo)
+    const ident = content.match(/\boutput\s*:\s*([A-Za-z_$][\w$]*)\s*[,}\n\r]/);
+    if (ident?.[1]) {
+      const name = ident[1].replace(/\$/g, '\\$');
+      const def = content.match(
+        new RegExp(
+          String.raw`\b(?:const|let|var)\s+` +
+            name +
+            String.raw`\s*=\s*['"` + '`' + String.raw`]([^'"` + '`' + String.raw`]+\.exe)['"` + '`]',
+          'i',
+        ),
+      );
+      if (def?.[1]) return def[1];
+    }
+
     const appName = String(pkg?.name ?? '').trim();
     if (appName) {
       const concat = content.match(
@@ -230,6 +245,55 @@ export class NodeBuilderService {
       `Copiados ${copied} arquivo(s) *.example sem sufixo para ${targetDir}` +
         (skipped ? `; ${skipped} mantido(s) por ja existir(em)` : ''),
     );
+  }
+
+  // Exemplo de configuracao que nao pode morar no Git (tem valores de
+  // ambiente): o operador deixa o arquivo numa pasta do servidor e aponta o
+  // caminho no cadastro do repo (sampleEnvPath). Vai so no master, que e a
+  // pasta de onde o suporte tira o pacote para instalar no cliente.
+  private async copySampleEnvToDir(
+    sampleEnvPath: string,
+    targetDir: string,
+    logger: BuildLogger,
+  ) {
+    const sourcePath = sampleEnvPath.trim();
+    if (!sourcePath) return;
+
+    const exists = await fs.promises
+      .access(sourcePath)
+      .then(() => true)
+      .catch(() => false);
+
+    if (!exists) {
+      await logger.log(
+        `Exemplo de configuracao nao encontrado em ${sourcePath}; nada copiado junto do executavel.`,
+      );
+      return;
+    }
+
+    const destName = path.basename(sourcePath);
+    const destinationPath = path.join(targetDir, destName);
+
+    await fs.promises.mkdir(targetDir, { recursive: true });
+    try {
+      // COPYFILE_EXCL: se alguem ja ajustou o arquivo no destino, mantem.
+      await fs.promises.copyFile(
+        sourcePath,
+        destinationPath,
+        fs.constants.COPYFILE_EXCL,
+      );
+      await logger.log(
+        `Exemplo ${destName} copiado de ${sourcePath} para ${destinationPath}`,
+      );
+    } catch (err: any) {
+      if (err?.code === 'EEXIST') {
+        await logger.log(
+          `Mantido ${destName} ja existente em ${targetDir} (nao sobrescrito)`,
+        );
+      } else {
+        throw err;
+      }
+    }
   }
 
   private getInstallTimeoutMs() {
@@ -440,6 +504,11 @@ export class NodeBuilderService {
       // cada caso (PR: EXECUTABLES_DIR/repo/ref, master:
       // MASTER_EXECUTABLES_DIR/repo/versao).
       await this.copyRootExampleFilesToDir(repoDir, finalDir, logger);
+
+      // Exemplo vindo de fora do repo (ex.: .env), so no master.
+      if (isMasterBuild && repoInfo?.sampleEnvPath) {
+        await this.copySampleEnvToDir(repoInfo.sampleEnvPath, finalDir, logger);
+      }
 
       await this.removeDirIfExists(stagingDir);
       await logger.log(this.i18n.t('builder.staging_cleaned', { stagingDir }));

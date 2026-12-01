@@ -53,6 +53,10 @@ export class UpdateRepoDto {
   playInternalTestingUrl?: string | null;
 
   @IsOptional()
+  @IsBoolean()
+  notifyReleases?: boolean;
+
+  @IsOptional()
   @IsString()
   androidKeystorePath?: string | null;
 
@@ -67,4 +71,8 @@ export class UpdateRepoDto {
   @IsOptional()
   @IsString()
   androidKeystoreKeyPassword?: string | null;
+
+  @IsOptional()
+  @IsString()
+  sampleEnvPath?: string | null;
 }

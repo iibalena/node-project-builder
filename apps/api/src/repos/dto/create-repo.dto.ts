@@ -68,4 +68,8 @@ export class CreateRepoDto {
   @IsOptional()
   @IsString()
   androidKeystoreKeyPassword?: string | null;
+
+  @IsOptional()
+  @IsString()
+  sampleEnvPath?: string | null;
 }
